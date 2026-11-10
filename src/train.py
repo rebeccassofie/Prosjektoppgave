@@ -9,7 +9,8 @@ import segmentation_models_pytorch as smp
 
 from src.experiment_utils import create_run_dir
 from src.model import UNet
-from src.dataset import SegmentationDataset, build_train_transform
+from src.dataset import (SegmentationDataset, build_train_transform,
+                         MODALITY_CHANNELS, ORIENTATION_MODALITIES, location_key)
 from src.losses import DiceLoss
 from src.evaluate import evaluate_model
 
@@ -33,6 +34,16 @@ def run_epoch(model, loader, criterion, device, optimizer=None):
             total_loss += loss.item() * images.size(0)
 
     return total_loss / len(loader.dataset)
+
+
+def group_of(map_key, group_by="location"):
+    """The cross-validation group a crop belongs to: its scan ("map") or its
+    <sample>_<location> ("location", so magnifications of one place stay together)."""
+    if group_by == "map":
+        return map_key
+    if group_by == "location":
+        return location_key(map_key)
+    raise ValueError(f"group_by must be 'map' or 'location', got {group_by!r}")
 
 
 def get_device():
@@ -174,6 +185,7 @@ def plot_prediction_grid(model, dataset, device, save_path, num_samples=6,
 
 
 def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs",
+                 orientation_dir=None,
                  learning_rate=0.0003, pos_weight_value=3.0, batch_size=16,
                  num_epochs=80, experiments_dir="experiments/training",
                  num_prediction_samples=6,
@@ -181,7 +193,8 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
                  optimizer_name="adamw", train_frac=0.8, val_frac=0.1,
                  modality="both", metric="boundary_f1", tolerance=3,
                  momentum=0.9, beta2=0.95,
-                 save_visualizations=True, use_lr_scheduler=True):
+                 save_visualizations=True, use_lr_scheduler=True,
+                 test_groups=None, val_groups=None, group_by="location", seed=None):
     """Trains a UNet with the given hyperparameters.
 
     Every call creates a new run directory at
@@ -193,9 +206,14 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
     train_frac / val_frac are fractions of the total dataset (default 80%/10%,
     with the remaining 10% used as the test set).
 
-    modality selects which crops from image_dir are used for training:
-    "both" (default), "iq", "adp", or "stacked" (iq and adp of the same
-    location as two input channels).
+    modality selects which crops are used for training:
+    "both" (default), "iq", "adp", "stacked" (iq and adp of the same
+    location as two input channels), or the orientation modalities "mis" (1),
+    "mis2" (2), "euler" (3), "mis_adp" (2), "mis2_adp" (3), "euler_adp" (4 channels)
+    -- see src/dataset.py. For those only flips/rotations are used as augmentation.
+
+    orientation_dir is the folder with the euler/mis2 .npy crops (default: the
+    "orientation" folder next to image_dir). Only used by the orientation modalities.
 
     metric selects the validation/test score: "boundary_f1" (default; ignores
     line thickness and allows a `tolerance`-pixel shift) or "dice" (pixel
@@ -204,9 +222,20 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
     momentum is beta1 for Adam/AdamW and `momentum` for SGD/RMSprop; beta2 is
     beta2 for Adam/AdamW and `alpha` for RMSprop (unused for SGD).
 
+    test_groups / val_groups: split by SCAN instead of by random crops (used by
+    scripts/cross_validate.py). Give lists of group names; every crop whose group is in
+    test_groups goes to test, in val_groups to validation, and all other crops to training.
+    group_by="location" groups by <sample>_<location> (scans of the same place at different
+    magnifications stay together), group_by="map" by <sample>_<location>_<mag>.
+    If test_groups is None, the old random 80/10/10 split of crops is used.
+
+    seed: if given, fixes the random model initialisation and batch order.
+
     Returns (run_dir, best_val_loss, best_val_score, best_train_loss,
     test_loss, test_score).
     """
+    if seed is not None:
+        torch.manual_seed(seed)
     if metric not in ("boundary_f1", "dice"):
         raise ValueError(f"metric must be 'boundary_f1' or 'dice', got {metric!r}")
 
@@ -219,36 +248,58 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
 
     save_run_params(run_dir, {
         "image_dir": image_dir, "mask_dir": mask_dir,
+        "orientation_dir": ((orientation_dir or "default: 'orientation' next to image_dir")
+                            if modality in ORIENTATION_MODALITIES else ""),
         "learning_rate": learning_rate, "pos_weight_value": pos_weight_value,
         "batch_size": batch_size, "num_epochs": num_epochs,
         "use_augmentation": use_augmentation, "optimizer_name": optimizer_name,
         "momentum": momentum, "beta2": beta2 if optimizer_name.lower() != "sgd" else "",
         "train_frac": train_frac, "val_frac": val_frac, "modality": modality,
-        "in_channels": 2 if modality == "stacked" else 1,
+        "in_channels": MODALITY_CHANNELS[modality],
         "metric": metric, "tolerance": tolerance if metric == "boundary_f1" else "",
         "use_lr_scheduler": use_lr_scheduler,
+        "split": ("by " + group_by if test_groups is not None else "random crops"),
+        "test_groups": " ".join(test_groups) if test_groups else "",
+        "val_groups": " ".join(val_groups) if val_groups else "",
+        "seed": "" if seed is None else seed,
     })
 
     device = get_device()
     if verbose:
         print("Using device:", device)
 
-    aug = build_train_transform() if use_augmentation else None
-    train_dataset = SegmentationDataset(image_dir, mask_dir, transform=aug, modality=modality)
-    plain_dataset = SegmentationDataset(image_dir, mask_dir, transform=None, modality=modality)
+    # orientation inputs are angles, so they only get flips/rotations (no brightness/gamma)
+    aug = (build_train_transform(geometric_only=modality in ORIENTATION_MODALITIES)
+           if use_augmentation else None)
+    train_dataset = SegmentationDataset(image_dir, mask_dir, transform=aug, modality=modality,
+                                        orientation_dir=orientation_dir)
+    plain_dataset = SegmentationDataset(image_dir, mask_dir, transform=None, modality=modality,
+                                        orientation_dir=orientation_dir)
 
     n = len(plain_dataset)
-    train_split = int(n * train_frac)
-    val_split = int(n * val_frac)
+    if test_groups is not None:
+        # split by scan: no crop from a test/val scan is ever used for training
+        groups = [group_of(s["map_key"], group_by) for s in plain_dataset.samples]
+        test_set_g, val_set_g = set(test_groups), set(val_groups or [])
+        if test_set_g & val_set_g:
+            raise ValueError(f"A group is in both test and val: {test_set_g & val_set_g}")
+        test_idx = [i for i, g in enumerate(groups) if g in test_set_g]
+        val_idx = [i for i, g in enumerate(groups) if g in val_set_g]
+        train_idx = [i for i, g in enumerate(groups) if g not in test_set_g | val_set_g]
+        if not test_idx or not val_idx or not train_idx:
+            raise ValueError(f"Empty split (train {len(train_idx)}, val {len(val_idx)}, "
+                             f"test {len(test_idx)}). Groups found: {sorted(set(groups))}")
+    else:
+        train_split = int(n * train_frac)
+        val_split = int(n * val_frac)
+        indices = torch.randperm(n, generator=torch.Generator().manual_seed(42)).tolist()
+        train_idx = indices[:train_split]
+        val_idx = indices[train_split:train_split + val_split]
+        test_idx = indices[train_split + val_split:]
 
     if verbose:
-        print(f"Dataset size: {n} -> train={train_split}, val={val_split}, "
-              f"test={n - train_split - val_split}")
-
-    indices = torch.randperm(n, generator=torch.Generator().manual_seed(42)).tolist()
-    train_idx = indices[:train_split]
-    val_idx = indices[train_split:train_split + val_split]
-    test_idx = indices[train_split + val_split:]
+        print(f"Dataset size: {n} -> train={len(train_idx)}, val={len(val_idx)}, "
+              f"test={len(test_idx)}")
 
     idx_to_split = {}
     for i in train_idx:
@@ -270,7 +321,7 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
     model = smp.UnetPlusPlus(
         encoder_name="resnet18",      # the pretrained backbone
         encoder_weights="imagenet",   # use None to start from random weights
-        in_channels=train_dataset.in_channels,  # 1 (iq/adp/both) or 2 (stacked)
+        in_channels=train_dataset.in_channels,  # 1-4 depending on modality
         classes=1,                    # one output: boundary / not boundary
     ).to(device)
 
@@ -307,9 +358,9 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
 
         #to avoid ugly plots
         if train_loss > 1:
-            train_loss = 1   
+            train_loss = 1
         if val_loss > 1:
-            val_loss = 1                                  
+            val_loss = 1
 
         if scheduler is not None:
             scheduler.step(val_loss)
@@ -357,8 +408,13 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         # Reuses the same best-checkpoint model already in memory, no need
         # to reload it a second time.
         plot_training_history(history, run_dir / "training_history.png", metric=metric)
-        channel_names = (("Input IQ", "Input ADP") if modality == "stacked"
-                         else (f"Input image ({modality})",))
+        mis_names = ("Misorientation 1 px", "Misorientation 3 px")
+        euler_names = ("Euler φ1", "Euler Φ", "Euler φ2")
+        channel_names = {"stacked": ("Input IQ", "Input ADP"),
+                         "mis": mis_names[:1], "mis2": mis_names, "euler": euler_names,
+                         "mis_adp": mis_names[:1] + ("ADP",), "mis2_adp": mis_names + ("ADP",),
+                         "euler_adp": euler_names + ("ADP",),
+                         }.get(modality, (f"Input image ({modality})",))
         plot_prediction_grid(model, test_set, device, run_dir / "predictions.png",  # always test
                               num_samples=num_prediction_samples,
                               channel_names=channel_names)

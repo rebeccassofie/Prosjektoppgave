@@ -4,24 +4,31 @@ from pathlib import Path
 
 from src.train import train_model
 
+MODALITIES = ["both", "iq", "adp", "stacked",
+              "mis", "mis2", "euler", "mis_adp", "mis2_adp", "euler_adp"]
+
 
 def main():
+    # best params from grid search 10.26.26
     parser = argparse.ArgumentParser()
     parser.add_argument("--image-dir", default="datasets/cropped/SDA")
     parser.add_argument("--mask-dir", default="datasets/cropped/PGs")
+    parser.add_argument("--orientation-dir", default=None,
+                        help="euler/mis2 .npy crops (default: the 'orientation' folder next to --image-dir)")
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch-size", type=int, default=16)
-    parser.add_argument("--lr", type=float, default=0.0003)
-    parser.add_argument("--pos-weight", type=float, default=3.0)
+    parser.add_argument("--lr", type=float, default=0.003)
+    parser.add_argument("--pos-weight", type=float, default=2.0)
     parser.add_argument("--optimizer", default="rmsprop",
                          choices=["adam", "adamw", "sgd", "rmsprop"])
     parser.add_argument("--experiments-dir", default="experiments/training")
-    parser.add_argument("--modality", default="adp",
-                         choices=["both", "iq", "adp", "stacked"])
+    parser.add_argument("--modality", default="adp", choices=MODALITIES,
+                         help="stacked = iq and adp as two channels; mis / mis2 / euler (+ _adp) = "
+                              "orientation inputs, see src/dataset.py")
     parser.add_argument("--metric", default="boundary_f1",
                          choices=["boundary_f1", "dice"])
     parser.add_argument("--tolerance", type=int, default=3) #hvor mange pixler boundarien kan være
-    parser.add_argument("--momentum", type=float, default=0.9)
+    parser.add_argument("--momentum", type=float, default=0.8)
     parser.add_argument("--beta2", type=float, default=0.95)
     parser.add_argument("--num-prediction-samples", type=int, default=6)
     parser.add_argument("--no-augmentation", action="store_true")
@@ -32,6 +39,7 @@ def main():
     run_dir, best_val_loss, best_val_score, best_train_loss, test_loss, test_score = train_model(
         image_dir=args.image_dir,
         mask_dir=args.mask_dir,
+        orientation_dir=args.orientation_dir,
         learning_rate=args.lr,
         pos_weight_value=args.pos_weight,
         batch_size=args.batch_size,

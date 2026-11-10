@@ -22,7 +22,7 @@ Both are rewritten after every run, so you can stop at any time.
 
 Usage (from the project root):
     python -m scripts.cross_validate --list-groups                # only show the groups and crop counts
-    python -m scripts.cross_validate --modalities adp iq mis2_adp
+    python -m scripts.cross_validate --modalities adp iq mis_adp
     python -m scripts.cross_validate --modalities adp --epochs 40 --group-by map
 """
 import argparse
@@ -37,7 +37,7 @@ from src.experiment_utils import create_run_dir
 from src.train import train_model, group_of
 
 MODALITIES = ["both", "iq", "adp", "stacked",
-              "mis", "mis2", "euler", "mis_adp", "mis2_adp", "euler_adp"]
+              "mis", "euler", "mis_adp", "euler_adp"]
 
 
 def write_csv(path, rows):

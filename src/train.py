@@ -209,10 +209,10 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
     modality selects which crops are used for training:
     "both" (default), "iq", "adp", "stacked" (iq and adp of the same
     location as two input channels), or the orientation modalities "mis" (1),
-    "mis2" (2), "euler" (3), "mis_adp" (2), "mis2_adp" (3), "euler_adp" (4 channels)
+    "euler" (3), "mis_adp" (2), "euler_adp" (4 channels)
     -- see src/dataset.py. For those only flips/rotations are used as augmentation.
 
-    orientation_dir is the folder with the euler/mis2 .npy crops (default: the
+    orientation_dir is the folder with the euler/mis .npy crops (default: the
     "orientation" folder next to image_dir). Only used by the orientation modalities.
 
     metric selects the validation/test score: "boundary_f1" (default; ignores
@@ -408,11 +408,10 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         # Reuses the same best-checkpoint model already in memory, no need
         # to reload it a second time.
         plot_training_history(history, run_dir / "training_history.png", metric=metric)
-        mis_names = ("Misorientation 1 px", "Misorientation 3 px")
         euler_names = ("Euler φ1", "Euler Φ", "Euler φ2")
         channel_names = {"stacked": ("Input IQ", "Input ADP"),
-                         "mis": mis_names[:1], "mis2": mis_names, "euler": euler_names,
-                         "mis_adp": mis_names[:1] + ("ADP",), "mis2_adp": mis_names + ("ADP",),
+                         "mis": ("Misorientation",), "euler": euler_names,
+                         "mis_adp": ("Misorientation", "ADP"),
                          "euler_adp": euler_names + ("ADP",),
                          }.get(modality, (f"Input image ({modality})",))
         plot_prediction_grid(model, test_set, device, run_dir / "predictions.png",  # always test

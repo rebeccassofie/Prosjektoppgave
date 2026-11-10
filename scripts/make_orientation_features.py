@@ -2,17 +2,15 @@
 Turns each orientation map (Euler angles) into float input channels for the U-Net
 and saves them as .npy (float32, shape (H, W, C)), so no PNG and no 8-bit rounding.
 
-Feature sets (--features):
-  mis   1 channel : misorientation to the 4 nearest neighbours (max), in degrees / 62.8
-                    -> ~0 inside a grain, ~1 at the largest possible cubic misorientation
-  mis2  2 channels: as "mis" + the same at 3 px distance (sees boundaries a bit wider)
+Feature (1 channel, "mis"): misorientation to the 4 nearest neighbours (max), in degrees / 62.8
+  -> ~0 inside a grain, ~1 at the largest possible cubic misorientation
 
 The misorientation is symmetry-aware (all 24 equivalent cube rotations are tried and the
 smallest angle kept), and it does not change if the image is rotated or flipped, so the
 flip/rot90 augmentations stay valid.
 
 Usage (from the project root):
-    python -m scripts.make_orientation_features --features mis2
+    python -m scripts.make_orientation_features
 """
 import argparse
 from pathlib import Path
@@ -42,29 +40,27 @@ def neighbour_misorientation(ori, valid, step=1):
     return out
 
 
-def orientation_features(euler, phases, features="mis2"):
+def orientation_features(euler, phases):
+    """(H, W, 1) float32: misorientation to the nearest neighbours / 62.8."""
     h, w, _ = euler.shape
     valid = phases >= 0
     ori = Orientation.from_euler(euler.reshape(-1, 3), symmetry=Oh).reshape(h, w)
-    chans = [neighbour_misorientation(ori, valid, 1) / MAX_CUBIC_MIS]
-    if features == "mis2":
-        chans.append(neighbour_misorientation(ori, valid, 3) / MAX_CUBIC_MIS)
-    return np.stack(chans, -1).astype(np.float32)
+    mis = neighbour_misorientation(ori, valid, 1) / MAX_CUBIC_MIS
+    return mis[..., None].astype(np.float32)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="datasets/raw/orientation_maps")
     ap.add_argument("--out-dir", default="datasets/raw/orientation_features")
-    ap.add_argument("--features", choices=["mis", "mis2"], default="mis2")
     args = ap.parse_args()
 
-    root, out_dir = Path(args.root), Path(args.out_dir) / args.features
+    root, out_dir = Path(args.root), Path(args.out_dir) / "mis"
     out_dir.mkdir(parents=True, exist_ok=True)
     for folder in find_scans(root):
         key = "_".join(folder.relative_to(root).parts)
         euler, phases, _, _ = load_scan(folder)
-        feat = orientation_features(euler, phases, args.features)
+        feat = orientation_features(euler, phases)
         np.save(out_dir / f"{key}.npy", feat)
         print(f"{key}: {feat.shape}  min {feat.min():.2f}  max {feat.max():.2f}")
     print(f"Saved to {out_dir}/")

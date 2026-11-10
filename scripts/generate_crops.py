@@ -16,13 +16,12 @@ files under --image-root, and for each pair:
        <sample>_<location>_<mag>_iq_<n>.png    (iq crop)
        <sample>_<location>_<mag>_adp_<n>.png   (adp crop)
      in <output-dir>/orientation/:
-       <sample>_<location>_<mag>_mis2_<n>.npy  (misorientation crop, float32 (size, size, 2):
-                                                ch 0 = misorientation 1 px, ch 1 = 3 px, both / 62.8;
-                                                "mis" in dataset.py uses only ch 0)
+       <sample>_<location>_<mag>_mis_<n>.npy   (misorientation crop, float32 (size, size, 1):
+                                                misorientation to the nearest neighbours / 62.8)
        <sample>_<location>_<mag>_euler_<n>.npy (raw Euler crop, float32 (size, size, 3):
                                                 phi1, Phi, phi2 in radians, as stored in the scan)
      The orientation crops are only made if the scan has files in --ori-feature-dir
-     (from scripts/make_orientation_features.py --features mis2) and --ori-map-root.
+     (from scripts/make_orientation_features.py) and --ori-map-root.
      Both are turned with the SAME flip/rotation, found once from the IQ map.
      Use --no-orientation to make only the mask/iq/adp crops.
 
@@ -82,9 +81,9 @@ def find_alignment(mis, iq):
 
 
 def load_orientation_inputs(pair, iq, feature_dir, map_root):
-    """Loads the mis2 features and the raw Euler angles for this scan and turns both
-    with the same flip/rotation so they line up with IQ/ADP and the mask.
-    Returns {"mis2": (H, W, 2), "euler": (H, W, 3)} -- only the ones found -- or {}."""
+    """Loads the misorientation feature and the raw Euler angles for this scan and turns
+    both with the same flip/rotation so they line up with IQ/ADP and the mask.
+    Returns {"mis": (H, W, 1), "euler": (H, W, 3)} -- only the ones found -- or {}."""
     names = scan_names(pair)
     feature_dir, map_root = Path(feature_dir), Path(map_root)
     feat_path = next((feature_dir / f"{n}.npy" for n in names
@@ -94,21 +93,21 @@ def load_orientation_inputs(pair, iq, feature_dir, map_root):
 
     arrays = {}
     if feat_path is not None:
-        arrays["mis2"] = np.load(feat_path)
+        arrays["mis"] = np.load(feat_path)[..., :1]   # only the 1 px misorientation
     if euler_folder is not None:
         arrays["euler"] = load_scan(euler_folder)[0]           # (H, W, 3), radians
-    missing = [n for n in ("mis2", "euler") if n not in arrays]
+    missing = [n for n in ("mis", "euler") if n not in arrays]
     if missing:
         print(f"  no {' / '.join(missing)} found for {' or '.join(names)} -- those crops skipped")
     if not arrays:
         return {}
 
     # the alignment is found from the misorientation map (or computed from the Euler angles)
-    if "mis2" in arrays:
-        mis = arrays["mis2"][..., 0]
+    if "mis" in arrays:
+        mis = arrays["mis"][..., 0]
     else:
         from scripts.make_orientation_features import orientation_features
-        mis = orientation_features(arrays["euler"], np.zeros(arrays["euler"].shape[:2]), "mis")[..., 0]
+        mis = orientation_features(arrays["euler"], np.zeros(arrays["euler"].shape[:2]))[..., 0]
     best = find_alignment(mis, iq)
     if best is None:
         return {}
@@ -138,7 +137,7 @@ def process_pair(pair, args):
     output_dir_full = output_dir / "PGs_full"
     output_dir_PGs= output_dir / "PGs"
     output_dir_SDA= output_dir / "SDA"
-    output_dir_ori = output_dir / "orientation"     # euler/mis2 .npy crops, kept apart from iq/adp
+    output_dir_ori = output_dir / "orientation"     # euler/mis .npy crops, kept apart from iq/adp
     for d in (output_dir_full, output_dir_PGs, output_dir_SDA):
         d.mkdir(parents=True, exist_ok=True)
 
@@ -165,7 +164,7 @@ def process_pair(pair, args):
 
     print(f"saved {n_crops} crop(s) of size {crop_size}x{crop_size}")
 
-    # orientation inputs (mis2 features + raw Euler): same tile grid, saved as float .npy
+    # orientation inputs (misorientation + raw Euler): same tile grid, saved as float .npy
     if not args.no_orientation:
         arrays = load_orientation_inputs(pair, iq, args.ori_feature_dir, args.ori_map_root)
         if arrays:
@@ -186,12 +185,12 @@ def parse_args():
     ap.add_argument("--mode-filter-radius", type=int, default=0,
                     help="0 = off (was 3); the mode filter erased real boundaries")
     ap.add_argument("--min-region-size", type=int, default=50)
-    ap.add_argument("--ori-feature-dir", default="datasets/raw/orientation_features/mis2",
-                    help="mis2 .npy files from make_orientation_features.py")
+    ap.add_argument("--ori-feature-dir", default="datasets/raw/orientation_features/mis",
+                    help="misorientation .npy files from make_orientation_features.py")
     ap.add_argument("--ori-map-root", default="datasets/raw/orientation_maps",
                     help="raw euler_angles(rad).npy per scan")
     ap.add_argument("--no-orientation", action="store_true",
-                    help="skip the euler/mis2 crops, make only mask/iq/adp")
+                    help="skip the euler/mis crops, make only mask/iq/adp")
     return ap.parse_args()
 
 

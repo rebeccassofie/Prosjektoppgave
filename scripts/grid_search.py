@@ -2,7 +2,7 @@
 Grid search over training hyperparameters. Every combination in PARAM_GRID is
 trained once; results are written after each run, so you can stop it at any time.
 
-Default: mis2 + ADP (3 channels), searching learning rate, pos_weight and optimizer
+Default: mis + ADP (2 channels), searching learning rate, pos_weight and optimizer
 (3 x 3 x 2 = 18 runs). The best combination is chosen by the VALIDATION score;
 the test score is only stored for reference.
 
@@ -35,7 +35,7 @@ TRAIN_ARG = {"lr": "learning_rate", "pos_weight": "pos_weight_value",
              "beta2": "beta2", "batch_size": "batch_size"}
 
 MODALITIES = ["both", "iq", "adp", "stacked",
-              "mis", "mis2", "euler", "mis_adp", "mis2_adp", "euler_adp"]
+              "mis", "euler", "mis_adp", "euler_adp"]
 
 
 def write_csv(path, fieldnames, rows):
@@ -50,7 +50,7 @@ def main():
     parser.add_argument("--image-dir", default="datasets/cropped/SDA")
     parser.add_argument("--mask-dir", default="datasets/cropped/PGs")
     parser.add_argument("--orientation-dir", default=None,
-                        help="euler/mis2 .npy crops (default: the 'orientation' folder next to --image-dir)")
+                        help="euler/mis .npy crops (default: the 'orientation' folder next to --image-dir)")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--experiments-dir", default="experiments/grid_search")
     parser.add_argument("--top-n", type=int, default=10)

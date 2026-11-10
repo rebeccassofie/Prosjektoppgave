@@ -5,7 +5,7 @@ from pathlib import Path
 from src.train import train_model
 
 MODALITIES = ["both", "iq", "adp", "stacked",
-              "mis", "mis2", "euler", "mis_adp", "mis2_adp", "euler_adp"]
+              "mis", "euler", "mis_adp", "euler_adp"]
 
 
 def main():
@@ -14,7 +14,7 @@ def main():
     parser.add_argument("--image-dir", default="datasets/cropped/SDA")
     parser.add_argument("--mask-dir", default="datasets/cropped/PGs")
     parser.add_argument("--orientation-dir", default=None,
-                        help="euler/mis2 .npy crops (default: the 'orientation' folder next to --image-dir)")
+                        help="euler/mis .npy crops (default: the 'orientation' folder next to --image-dir)")
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=0.003)
@@ -23,7 +23,7 @@ def main():
                          choices=["adam", "adamw", "sgd", "rmsprop"])
     parser.add_argument("--experiments-dir", default="experiments/training")
     parser.add_argument("--modality", default="adp", choices=MODALITIES,
-                         help="stacked = iq and adp as two channels; mis / mis2 / euler (+ _adp) = "
+                         help="stacked = iq and adp as two channels; mis / euler (+ _adp) = "
                               "orientation inputs, see src/dataset.py")
     parser.add_argument("--metric", default="boundary_f1",
                          choices=["boundary_f1", "dice"])

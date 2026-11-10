@@ -16,20 +16,17 @@ MODALITY_INFIX_RE = re.compile(r"_(iq|adp)(?=_\d+\.[^.]+$)")
 
 # Orientation crops (from generate_crops.py) are float .npy files in their own
 # folder (default: <crop folder>/orientation, next to <crop folder>/SDA):
-#   <sample>_<location>_<mag>_mis2_<idx>.npy   (H, W, 2) misorientation / 62.8
-#       channel 0 = to the nearest neighbours, channel 1 = to pixels 3 px away
+#   <sample>_<location>_<mag>_mis_<idx>.npy    (H, W, 1) misorientation to the nearest neighbours / 62.8
 #   <sample>_<location>_<mag>_euler_<idx>.npy  (H, W, 3) raw phi1, Phi, phi2 in radians
 # Each orientation modality = (which .npy file, how many of its channels, add the ADP crop?)
 ORIENTATION_SPECS = {
-    "mis":       ("mis2",  1, False),
-    "mis2":      ("mis2",  2, False),
+    "mis":       ("mis",   1, False),
     "euler":     ("euler", 3, False),
-    "mis_adp":   ("mis2",  1, True),
-    "mis2_adp":  ("mis2",  2, True),
+    "mis_adp":   ("mis",   1, True),
     "euler_adp": ("euler", 3, True),
 }
 ORIENTATION_MODALITIES = tuple(ORIENTATION_SPECS)
-ORIENTATION_INFIX_RE = re.compile(r"_(mis2|euler)(?=_\d+\.npy$)")
+ORIENTATION_INFIX_RE = re.compile(r"_(mis|euler)(?=_\d+\.npy$)")
 # raw Euler angles are only divided by their full range, so they become 0-1:
 # phi1 and phi2 go 0-2pi, Phi goes 0-pi. Nothing else is done to them.
 EULER_RANGE = np.array([2 * np.pi, np.pi, 2 * np.pi], dtype=np.float32)
@@ -101,12 +98,11 @@ class SegmentationDataset(Dataset):
       "stacked"    -- two channels (channel 0 = iq, channel 1 = adp) from the
                       SAME location in one sample, so the model sees both at once
       "mis"        -- 1 channel: misorientation to the nearest neighbours
-                      (from the *_mis2_<idx>.npy orientation crops, channel 0)
-      "mis2"       -- 2 channels: misorientation at 1 px and at 3 px distance
+                      (from the *_mis_<idx>.npy orientation crops)
       "euler"      -- 3 channels: raw Euler angles phi1, Phi, phi2 (divided by 2pi, pi, 2pi)
-      "mis_adp", "mis2_adp", "euler_adp"
+      "mis_adp", "euler_adp"
                    -- the same + the ADP crop of the same location as the LAST channel
-                      (2, 3 and 4 channels)
+                      (2 and 4 channels)
     """
 
     def __init__(self, image_dir, mask_dir, transform=None, modality="both",
@@ -209,7 +205,7 @@ class SegmentationDataset(Dataset):
         return samples
 
     def _build_orientation_index(self):
-        """One sample per orientation crop (*_mis2_<idx>.npy or *_euler_<idx>.npy) that
+        """One sample per orientation crop (*_mis_<idx>.npy or *_euler_<idx>.npy) that
         has a mask, and an ADP crop if the modality needs one."""
         source, _, use_adp = ORIENTATION_SPECS[self.modality]
         if not os.path.isdir(self.orientation_dir):

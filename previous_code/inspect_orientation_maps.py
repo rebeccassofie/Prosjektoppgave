@@ -33,6 +33,8 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
 
+from src.orientation import EULER_FILE, PHASE_FILE, find_scans, load_scan
+
 try:
     from orix.plot import IPFColorKeyTSL
     from orix.quaternion import Orientation
@@ -42,8 +44,6 @@ try:
 except ImportError:
     HAVE_ORIX = False
 
-EULER_FILE = "euler_angles(rad).npy"
-PHASE_FILE = "phases.npy"
 NAMES = ["φ1", "Φ", "φ2"]
 
 # all 8 flips/rotations, to check how the PAG mask lines up with the orientation map
@@ -56,29 +56,6 @@ DIHEDRAL = {
 
 
 # ------------------------------------------------------------------ loading
-def load_scan(folder):
-    phases = np.load(folder / PHASE_FILE, allow_pickle=False)
-    euler = np.load(folder / EULER_FILE, allow_pickle=False).astype(float)
-    h, w = phases.shape
-    order = "already (H, W, 3)"
-    if euler.ndim == 2:
-        if euler.shape[0] != h * w:
-            raise ValueError(f"{folder}: {euler.shape[0]} Euler rows but phase map is {h}x{w}")
-        # pick the reshape order that gives the smoother map (Phi is not periodic, so a fair test)
-        c = euler.reshape(h, w, 3)
-        f = euler.reshape(w, h, 3).transpose(1, 0, 2)
-        rough = lambda g: np.abs(np.diff(g[..., 1], axis=0)).mean() + np.abs(np.diff(g[..., 1], axis=1)).mean()
-        euler, order = (c, "row-major (C)") if rough(c) <= rough(f) else (f, "column-major (F)")
-    elif euler.shape[0] == 3 and euler.shape[1:] == (h, w):
-        euler, order = np.moveaxis(euler, 0, -1), "channels-first -> moved"
-    labels = (folder / "phase_labels.txt").read_text().strip() if (folder / "phase_labels.txt").exists() else ""
-    return euler, phases, labels, order
-
-
-def find_scans(root):
-    return sorted(p.parent for p in Path(root).rglob(EULER_FILE))
-
-
 def find_gt(gt_dir, key, shape):
     """PGs_full masks are named <sample>_<location>_<mag>_full.png; the orientation folders
     may lack the magnification, so match on the start of the name and the image shape."""

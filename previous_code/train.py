@@ -4,8 +4,7 @@ from pathlib import Path
 
 from src.train import train_model
 
-MODALITIES = ["both", "iq", "adp", "stacked",
-              "mis", "euler", "mis_adp", "euler_adp"]
+MODALITIES = ["iq", "adp", "mis", "euler", "mis_adp"]
 
 
 def main():
@@ -22,14 +21,14 @@ def main():
     parser.add_argument("--optimizer", default="rmsprop",
                          choices=["adam", "adamw", "sgd", "rmsprop"])
     parser.add_argument("--experiments-dir", default="experiments/training")
-    parser.add_argument("--modality", default="adp", choices=MODALITIES,
+    parser.add_argument("--modality", default="mis_adp", choices=MODALITIES,
                          help="stacked = iq and adp as two channels; mis / euler (+ _adp) = "
                               "orientation inputs, see src/dataset.py")
     parser.add_argument("--metric", default="boundary_f1",
                          choices=["boundary_f1", "dice"])
     parser.add_argument("--tolerance", type=int, default=3) #hvor mange pixler boundarien kan være
-    parser.add_argument("--momentum", type=float, default=0.8)
-    parser.add_argument("--beta2", type=float, default=0.95)
+    #parser.add_argument("--momentum", type=float, default=0.8)
+    #parser.add_argument("--beta2", type=float, default=0.95)
     parser.add_argument("--num-prediction-samples", type=int, default=6)
     parser.add_argument("--no-augmentation", action="store_true")
     parser.add_argument("--no-lr-scheduler", action="store_true")
@@ -53,8 +52,8 @@ def main():
         modality=args.modality,
         metric=args.metric,
         tolerance=args.tolerance,
-        momentum=args.momentum,
-        beta2=args.beta2,
+        #momentum=args.momentum,
+        #beta2=args.beta2,
     )
 
     print(f"\nRun saved to: {run_dir}")

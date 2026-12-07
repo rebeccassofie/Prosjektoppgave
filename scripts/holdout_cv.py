@@ -33,6 +33,8 @@ Output in experiments/holdout_cv/<date>/run<N>/ (all files rewritten after every
   cv_results.csv     one row per (modality, combination, fold): val map, best val score,
                      best epoch, epochs where the learning rate was halved
   cv_summary.csv     one row per (modality, combination): mean/std val score over the folds
+  epoch_mean_std.csv one row per (modality, combination, epoch): mean/std over the folds of
+                     the training loss, validation loss and validation score
   best_params.csv    the winning combination per modality, final epochs and LR milestones
   final.csv          per modality: test score (all test crops, mean whole scan) and where the model is
   final_per_map.csv  per modality and test map: score on that map's crops and on the whole scan
@@ -144,6 +146,22 @@ def read_extra_scores(run_dir, metric):
                 for r in csv.DictReader(f)}
 
 
+def epoch_mean_std(history_rows, mod, params, metric):
+    """Mean and std over the folds of one (modality, combination), per epoch: rows for
+    epoch_mean_std.csv. std is the sample std (ddof=1), as in cv_summary.csv."""
+    rows = [r for r in history_rows if r["mod"] == mod and r["modality"] == combo_name(params)]
+    out = []
+    for epoch in sorted({r["epoch"] for r in rows}):
+        at_epoch = [r for r in rows if r["epoch"] == epoch]
+        row = {"modality": mod, **params, "epoch": epoch, "n_folds": len(at_epoch)}
+        for key in ("train_loss", "val_loss", f"val_{metric}"):
+            vals = [r[key] for r in at_epoch]
+            row[f"mean_{key}"] = round(float(np.mean(vals)), 4)
+            row[f"std_{key}"] = round(float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0, 4)
+        out.append(row)
+    return out
+
+
 def plot_grid_heatmap(summary_rows, metric, save_path):
     """Mean validation score per combination as a heatmap (only for a 2-key grid)."""
     if len(PARAM_GRID) != 2:
@@ -179,12 +197,14 @@ class Results:
     root: Path
     cv: list = field(default_factory=list)          # cv_results.csv
     summary: list = field(default_factory=list)     # cv_summary.csv
+    epoch_stats: list = field(default_factory=list) # epoch_mean_std.csv
     best: list = field(default_factory=list)        # best_params.csv
     final: list = field(default_factory=list)       # final.csv
     per_map: list = field(default_factory=list)     # final_per_map.csv
     history: list = field(default_factory=list)     # per-epoch history of the CV runs (plots only)
 
-    FILES = {"cv": "cv_results.csv", "summary": "cv_summary.csv", "best": "best_params.csv",
+    FILES = {"cv": "cv_results.csv", "summary": "cv_summary.csv",
+             "epoch_stats": "epoch_mean_std.csv", "best": "best_params.csv",
              "final": "final.csv", "per_map": "final_per_map.csv"}
 
     def save(self):
@@ -282,6 +302,7 @@ def cv_search(mod, base, combos, split, args, res, progress):
                             f"std_val_{metric}": round(float(np.std(val_scores, ddof=1))
                                                        if len(val_scores) > 1 else 0.0, 4),
                             "mean_best_epoch": round(float(np.mean([f[1] for f in folds])), 1)})
+        res.epoch_stats.extend(epoch_mean_std(res.history, mod, params, metric))
         res.save()
         make_history_plots([r for r in res.history if r["mod"] == mod], metric, plot_dir)
         plot_grid_heatmap([r for r in res.summary if r["modality"] == mod], metric,

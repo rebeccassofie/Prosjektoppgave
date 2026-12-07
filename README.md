@@ -37,7 +37,7 @@ python -m scripts.generate_crops
 **3. Training and evaluation:**
 ```bash
 python -u -m scripts.holdout_cv --modalities iq adp mis mis_adp \
-    --test-maps 1_midt_x100 4_indre_x200 --pos-weight 1.0
+    --test-maps 1_midt_x100 4_indre_x200
 ```
 For each input type this
 1. runs leave-one-map-out cross-validation over the learning rates in `PARAM_GRID`,

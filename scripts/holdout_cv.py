@@ -1,57 +1,31 @@
 """
-Held-out test maps + cross-validated hyperparameter search + final model.
+Held-out test maps, cross-validated hyperparameter search and the final models.
 
-  1. Test set, chosen at the start and not used for anything until step 4:
-       --test-maps: whole map(s) (all their crops), e.g. 1_midt_x100 4_indre_x200.
-     The same test maps are used for every modality.
-  2. Hyperparameter search with leave-one-map-out cross-validation on the remaining maps:
-     for every combination in PARAM_GRID, one fold per map, where that map is the VALIDATION
-     set and all other maps are the training set. Each run uses ReduceLROnPlateau on the
-     validation loss and keeps its best epoch. The combination with the highest MEAN
-     validation score over the folds wins.
-  3. The best combination is trained on all remaining maps (no validation set left), so:
-       - number of epochs: the same as in the cross-validation (--cv-epochs, default 80), or
-         --final-epochs N, or --final-epochs-from-cv for the mean best epoch of the winning
-         combination; the model after the last epoch is kept
-       - learning rate: the SAME schedule as in the cross-validation, as a fixed schedule: the
-         learning rate is halved at the median epoch where it was halved in the folds of the
-         winning combination (the k-th halving is used if it happened in at least half of the
-         folds, before the final number of epochs)
-  4. That model is evaluated ONCE on the test maps:
-       crops       mean F1 over the test crops (all test maps together, and per map) --
-                   the same metric as the validation scores
-       whole scan  every test map predicted crop by crop, stitched together and compared with
-                   PGs_full/<map>_full.png, F1 computed once over the whole map (as predict_scan.py)
-     Figures and masks in runs/<modality>/final_train/scan_predictions/.
-  5. A model trained on ALL maps incl. the test maps, with the same settings, for use on new
-     data (skip with --skip-final-all). It cannot be evaluated; its expected performance is step 4.
+  1. The --test-maps are held out and not used until step 4.
+  2. Leave-one-map-out cross-validation on the other maps, for every combination in
+     PARAM_GRID. The combination with the best mean validation score wins.
+  3. The winner is trained on all non-test maps (no validation set). It trains for
+     --cv-epochs, and the learning rate is halved at the median epochs where it was halved
+     in the CV folds.
+  4. That model is tested once on the test maps, per crop and on the whole stitched map.
+  5. The same model trained on all maps, for use on new data (skip with --skip-final-all).
 
---no-lr-scheduler: constant learning rate in every run.
-
-Output in experiments/holdout_cv/<date>/run<N>/ (all files rewritten after every run):
-  test_maps.csv      every test crop: crop name, map
-  cv_results.csv     one row per (modality, combination, fold): val map, best val score,
-                     best epoch, epochs where the learning rate was halved
-  cv_summary.csv     one row per (modality, combination): mean/std val score over the folds
-  epoch_mean_std.csv one row per (modality, combination, epoch): mean/std over the folds of
-                     the training loss, validation loss and validation score
-  best_params.csv    the winning combination per modality, final epochs and LR milestones
-  final.csv          per modality: test score (all test crops, mean whole scan) and where the model is
-  final_per_map.csv  per modality and test map: score on that map's crops and on the whole scan
-  plots/<modality>/  grid_heatmap.png, history_<combination>(_mean).png, history_mean_all.png
-  runs/<modality>/cv/<combination>/fold<NN>_<val map>/   the cross-validation runs
-  runs/<modality>/final_train/   step 3 + 4 (training_history.png, predictions.png, predicted_label/)
-  runs/<modality>/final_all/     step 5
+Output in experiments/holdout_cv/<date>/run<N>/ (the CSVs are updated after every run):
+  cv_results.csv       one row per (modality, combination, fold)
+  cv_summary.csv       mean/std validation score per (modality, combination)
+  epoch_mean_std.csv   mean/std over the folds per epoch
+  best_params.csv      the winner per modality, final epochs and LR schedule
+  final.csv            test scores per modality
+  final_per_map.csv    test scores per modality and test map
+  test_maps.csv        the test crops
+  plots/<modality>/    heatmap of the grid and training curves
+  runs/<modality>/     cv/<combination>/fold<NN>_<map>/, final_train/ (steps 3-4), final_all/ (step 5)
 
 Usage (from the project root):
-    python -m scripts.holdout_cv --list-maps                      # only show maps and crop counts
+    python -m scripts.holdout_cv --list-maps
     python -m scripts.holdout_cv --modalities mis_adp --test-maps 1_midt_x100 4_indre_x200
-    python -m scripts.holdout_cv --modalities iq adp euler mis mis_adp --test-maps 1_midt_x100 4_indre_x200
-    # loss comparison: weighted BCE only, in its own folder
-    python -m scripts.holdout_cv --modalities mis_adp --test-maps 1_midt_x100 4_indre_x200 \
+    python -m scripts.holdout_cv --modalities iq adp mis --test-maps 1_midt_x100 4_indre_x200 \\
         --loss bce --experiments-dir experiments/holdout_cv_bce
---loss: dice_bce (1*Dice + 0.001*BCE, default), bce (weighted BCE only), dice_bce_equal (0.5/0.5).
-Runs: (combinations x CV maps + 2) per modality, e.g. 16 x 11 + 2 = 178 with 13 maps.
 """
 import argparse
 import csv
@@ -68,28 +42,28 @@ import numpy as np
 
 from src.dataset import SegmentationDataset, group_of
 from src.experiment_utils import create_run_dir
-from src.history_plots import make_history_plots, plot_training_history, read_history
+from src.history_plots import make_history_plots, metric_label, plot_training_history, read_history
 from src.predict import predict_scan
 from src.train import train_model
 
 MODALITIES = ["iq", "adp", "mis", "euler", "mis_adp"]
 
-# the hyperparameters searched in step 2 (every combination x every fold is one training run)
+# hyperparameters searched in step 2 (every combination x every fold is one training run)
 PARAM_GRID = {
     "lr": [3e-4, 1e-3, 3e-3, 1e-2],
     "pos_weight": [1.0],                  # earlier: [2.0, 5.0, 8.0, 10.3]
 }
-# grid key -> argument name in train_model
+# argument name in train_model for each grid parameter
 TRAIN_ARG = {"lr": "learning_rate", "pos_weight": "pos_weight_value",
              "optimizer": "optimizer_name", "momentum": "momentum",
              "beta2": "beta2", "batch_size": "batch_size"}
 
 
-# ------------------------------------------------------------------ small helpers
+# ------------------------------------------------------------------ helpers
 def write_csv(path, rows):
     if not rows:
         return
-    fieldnames = list(dict.fromkeys(k for r in rows for k in r))
+    fieldnames = list(dict.fromkeys(k for r in rows for k in r))    # all keys, in order
     with open(path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
@@ -97,11 +71,12 @@ def write_csv(path, rows):
 
 
 def crop_key(sample):
-    """Modality-independent name of a crop: its mask file, e.g. '1_midt_x100_17'."""
+    """Name of a crop without the modality, e.g. '1_midt_x100_17'."""
     return Path(sample["mask_path"]).stem
 
 
 def combo_name(params):
+    """Folder name of a combination, e.g. 'lr0.001_pos_weight1'."""
     return "_".join(f"{k}{v:g}" if isinstance(v, (int, float)) else f"{k}{v}"
                     for k, v in params.items())
 
@@ -112,23 +87,22 @@ def grid_combinations():
 
 
 def lr_drop_epochs(history):
-    """Epochs (1-based) that were the first to use a lower learning rate than the epoch before."""
+    """Epochs (1-based) where the learning rate was lower than in the epoch before."""
     lrs = [h[3] for h in history]
     return [e + 1 for e in range(1, len(lrs)) if lrs[e] < lrs[e - 1] * 0.999]
 
 
 def final_milestones(drops_per_fold, final_epochs):
-    """Fixed LR schedule for the final models from the halvings in the CV folds.
-    The k-th halving is used if it happened in at least half of the folds; its epoch is the
-    median over those folds. Returned as MultiStepLR milestones (= epochs completed before the
-    halving), only those before the end of the final training."""
+    """Fixed LR schedule for the final models, from the LR drops in the CV folds.
+    The k-th drop is used if at least half of the folds had it, at the median epoch.
+    Returned as MultiStepLR milestones (the epoch before the drop)."""
     milestones = []
     n_folds = len(drops_per_fold)
     for k in range(max((len(d) for d in drops_per_fold), default=0)):
         epochs_k = [d[k] for d in drops_per_fold if len(d) > k]
         if len(epochs_k) < n_folds / 2:
             break
-        m = int(round(float(np.median(epochs_k)))) - 1     # first epoch with the new LR - 1
+        m = int(round(float(np.median(epochs_k)))) - 1
         if m >= final_epochs:
             break
         if not milestones or m > milestones[-1]:
@@ -147,8 +121,7 @@ def read_extra_scores(run_dir, metric):
 
 
 def epoch_mean_std(history_rows, mod, params, metric):
-    """Mean and std over the folds of one (modality, combination), per epoch: rows for
-    epoch_mean_std.csv. std is the sample std (ddof=1), as in cv_summary.csv."""
+    """Rows for epoch_mean_std.csv: mean and std (ddof=1) over the folds, per epoch."""
     rows = [r for r in history_rows if r["mod"] == mod and r["modality"] == combo_name(params)]
     out = []
     for epoch in sorted({r["epoch"] for r in rows}):
@@ -163,13 +136,14 @@ def epoch_mean_std(history_rows, mod, params, metric):
 
 
 def plot_grid_heatmap(summary_rows, metric, save_path):
-    """Mean validation score per combination as a heatmap (only for a 2-key grid)."""
+    """Mean validation score per combination (only for a grid with two parameters)."""
     if len(PARAM_GRID) != 2:
         return
     (k1, v1), (k2, v2) = PARAM_GRID.items()
     grid = np.full((len(v1), len(v2)), np.nan)
     for r in summary_rows:
         grid[v1.index(r[k1]), v2.index(r[k2])] = r[f"mean_val_{metric}"]
+
     fig, ax = plt.subplots(figsize=(1.3 * len(v2) + 2, 1.0 * len(v1) + 1.5))
     im = ax.imshow(grid, cmap="viridis")
     for i in range(len(v1)):
@@ -181,8 +155,7 @@ def plot_grid_heatmap(summary_rows, metric, save_path):
     ax.set_yticks(range(len(v1)), [f"{v:g}" for v in v1])
     ax.set_xlabel(k2)
     ax.set_ylabel(k1)
-    label = "boundary F1" if metric == "boundary_f1" else "Dice"
-    ax.set_title(f"Mean validation {label} over the folds")
+    ax.set_title(f"Mean validation {metric_label(metric)} over the folds")
     fig.colorbar(im, ax=ax)
     plt.tight_layout()
     plt.savefig(save_path, dpi=150)
@@ -192,16 +165,15 @@ def plot_grid_heatmap(summary_rows, metric, save_path):
 # ------------------------------------------------------------------ bookkeeping
 @dataclass
 class Results:
-    """All result tables of one holdout_cv run. save() rewrites every CSV, so the files are
-    up to date after every training run."""
+    """All result tables. save() rewrites every CSV, so they are up to date after every run."""
     root: Path
-    cv: list = field(default_factory=list)          # cv_results.csv
-    summary: list = field(default_factory=list)     # cv_summary.csv
-    epoch_stats: list = field(default_factory=list) # epoch_mean_std.csv
-    best: list = field(default_factory=list)        # best_params.csv
-    final: list = field(default_factory=list)       # final.csv
-    per_map: list = field(default_factory=list)     # final_per_map.csv
-    history: list = field(default_factory=list)     # per-epoch history of the CV runs (plots only)
+    cv: list = field(default_factory=list)
+    summary: list = field(default_factory=list)
+    epoch_stats: list = field(default_factory=list)
+    best: list = field(default_factory=list)
+    final: list = field(default_factory=list)
+    per_map: list = field(default_factory=list)
+    history: list = field(default_factory=list)     # every epoch of every CV run (for the plots)
 
     FILES = {"cv": "cv_results.csv", "summary": "cv_summary.csv",
              "epoch_stats": "epoch_mean_std.csv", "best": "best_params.csv",
@@ -213,6 +185,8 @@ class Results:
 
 
 class Progress:
+    """Prints [done/total] before every training run."""
+
     def __init__(self, total):
         self.done, self.total = 0, total
 
@@ -223,10 +197,10 @@ class Progress:
 
 @dataclass
 class MapSplit:
-    """Which crops (dataset indices) belong to which map, and which maps are test / CV maps."""
-    idx_map: list          # map name per crop
+    """Which crops (dataset indices) belong to which map."""
+    idx_map: list          # map name of every crop
     cv_maps: list          # maps used in the cross-validation (one fold each)
-    dev_idx: list          # crops of all non-test maps (CV + final training)
+    dev_idx: list          # crops of all non-test maps
     test_idx: list         # crops of the test maps
 
 
@@ -239,7 +213,7 @@ def make_split(ds, test_maps, cv_maps, group_by):
 
 # ------------------------------------------------------------------ steps
 def base_train_kwargs(args, modality):
-    """Training settings that are the same for every run of one modality (not in PARAM_GRID)."""
+    """train_model settings that are the same for every run of one modality."""
     return dict(image_dir=args.image_dir, mask_dir=args.mask_dir,
                 orientation_dir=args.orientation_dir,
                 learning_rate=args.lr, pos_weight_value=args.pos_weight,
@@ -252,8 +226,8 @@ def base_train_kwargs(args, modality):
 
 
 def run_cv_fold(mod, params, kwargs, fold, val_map, split, args, res, progress):
-    """One CV run: train on all dev maps except val_map, validate on val_map.
-    Returns (best val score, best epoch, LR halving epochs)."""
+    """One CV run: train on every dev map except val_map, validate on val_map.
+    Returns (best val score, best epoch, LR drop epochs)."""
     metric = args.metric
     fold_split = {"train": [i for i in split.dev_idx if split.idx_map[i] != val_map],
                   "val": [i for i in split.dev_idx if split.idx_map[i] == val_map],
@@ -269,8 +243,9 @@ def run_cv_fold(mod, params, kwargs, fold, val_map, split, args, res, progress):
     drops = lr_drop_epochs(history)
     plot_training_history(history, Path(run_dir) / "training_history.png", metric=metric)
 
+    # keep every epoch for the plots (make_history_plots groups by "modality",
+    # so the combination name goes there)
     for epoch, (tr_loss, v_loss, v_score, lr) in enumerate(history, start=1):
-        # make_history_plots groups by "modality", so the combination goes there
         res.history.append({"modality": combo_name(params), "mod": mod, "fold": fold,
                             "test_group": val_map, "epoch": epoch,
                             "train_loss": tr_loss, "val_loss": v_loss,
@@ -285,10 +260,11 @@ def run_cv_fold(mod, params, kwargs, fold, val_map, split, args, res, progress):
 
 
 def cv_search(mod, base, combos, split, args, res, progress):
-    """Step 2: every combination x every CV map. Returns {combination name: LR drops per fold}."""
+    """Step 2: every combination x every CV map. Returns {combination: LR drops per fold}."""
     metric = args.metric
     plot_dir = res.root / "plots" / mod
     plot_dir.mkdir(parents=True, exist_ok=True)
+
     drops = {}
     for params in combos:
         kwargs = dict(base, **{TRAIN_ARG[k]: v for k, v in params.items()})
@@ -297,6 +273,7 @@ def cv_search(mod, base, combos, split, args, res, progress):
         val_scores = [f[0] for f in folds]
         drops[combo_name(params)] = [f[2] for f in folds]
 
+        # summary of this combination over the folds
         res.summary.append({"modality": mod, **params, "n_folds": len(val_scores),
                             f"mean_val_{metric}": round(float(np.mean(val_scores)), 4),
                             f"std_val_{metric}": round(float(np.std(val_scores, ddof=1))
@@ -304,6 +281,8 @@ def cv_search(mod, base, combos, split, args, res, progress):
                             "mean_best_epoch": round(float(np.mean([f[1] for f in folds])), 1)})
         res.epoch_stats.extend(epoch_mean_std(res.history, mod, params, metric))
         res.save()
+
+        # update the figures
         make_history_plots([r for r in res.history if r["mod"] == mod], metric, plot_dir)
         plot_grid_heatmap([r for r in res.summary if r["modality"] == mod], metric,
                           plot_dir / "grid_heatmap.png")
@@ -311,8 +290,8 @@ def cv_search(mod, base, combos, split, args, res, progress):
 
 
 def choose_final_settings(mod, drops, args, res):
-    """Best combination of the CV, plus the number of epochs and the fixed LR schedule for the
-    final models. Returns (best_params, final_epochs, milestones, schedule description)."""
+    """The best combination, and the number of epochs and LR schedule of the final models.
+    Returns (best_params, final_epochs, milestones, schedule description)."""
     metric = args.metric
     best = max((r for r in res.summary if r["modality"] == mod), key=lambda r: r[f"mean_val_{metric}"])
     best_params = {k: best[k] for k in PARAM_GRID}
@@ -322,7 +301,7 @@ def choose_final_settings(mod, drops, args, res):
     elif args.final_epochs_from_cv:
         final_epochs = max(1, int(round(best["mean_best_epoch"])))
     else:
-        final_epochs = args.cv_epochs                   # default: same length as the CV runs
+        final_epochs = args.cv_epochs
 
     if args.no_lr_scheduler:
         milestones, schedule = [], "none"
@@ -341,27 +320,31 @@ def choose_final_settings(mod, drops, args, res):
 
 
 def train_and_test(mod, ds, final_kwargs, split, args, res, progress):
-    """Steps 3+4: train on all non-test maps, evaluate once on the test maps (crops, per map
-    and whole scan). Returns (final_train run dir, the test columns of final.csv)."""
+    """Steps 3+4: train on all non-test maps, test once on the test maps.
+    Returns the test columns for final.csv."""
     metric = args.metric
+
+    # score all test crops together, and the crops of each test map
     extra = {"test": split.test_idx}
     extra.update({f"test:{m}": [i for i in split.test_idx if split.idx_map[i] == m]
                   for m in args.test_maps})
-    progress.step(f"{mod} | final model on all non-test maps -> evaluated on the test maps")
+
+    progress.step(f"{mod} | final model on all non-test maps, evaluated on the test maps")
     run_dir, *_ = train_model(
         **dict(final_kwargs, save_visualizations=True),
         split_indices={"train": split.dev_idx, "val": [], "test": split.test_idx},
-        test_groups=list(args.test_maps), group_by=args.group_by,   # recorded in params.csv
+        test_groups=list(args.test_maps), group_by=args.group_by,   # only written to params.csv
         extra_test_splits=extra, run_dir=res.root / "runs" / mod / "final_train")
 
-    # crop scores: all test crops together, and per test map
+    # crop scores
     row = {}
     scores = read_extra_scores(run_dir, metric)
     if "test" in scores:
         n, loss, score = scores.pop("test")
         row.update({"test_n_crops": n, f"test_{metric}": round(score, 4), "test_loss": round(loss, 4)})
-        print(f"  -> test: {metric} {score:.4f} ({n} crops)")
+        print(f"  test: {metric} {score:.4f} ({n} crops)")
     row["final_train_run"] = str(run_dir)
+
     per_map = {}
     for name, (n, loss, score) in scores.items():
         if name.startswith("test:"):
@@ -370,7 +353,7 @@ def train_and_test(mod, ds, final_kwargs, split, args, res, progress):
                           metric: round(score, 4), "loss": round(loss, 4)}
             print(f"     {m}: {metric} {score:.4f} ({n} crops)")
 
-    # whole-scan scores: every test map predicted crop by crop and stitched (as predict_scan.py)
+    # whole-map scores: predict every crop, stitch, score the whole map
     whole = []
     for map_key in sorted({ds.samples[i]["map_key"] for i in split.test_idx}):
         try:
@@ -393,7 +376,7 @@ def train_and_test(mod, ds, final_kwargs, split, args, res, progress):
 
 
 def train_final_all(mod, ds, final_kwargs, res, progress):
-    """Step 5: the same settings on ALL crops incl. the test maps, for use on new data."""
+    """Step 5: the same settings, trained on every crop (test maps included)."""
     progress.step(f"{mod} | final model on ALL crops (for use on new data)")
     run_dir, *_ = train_model(
         **final_kwargs, split_indices={"train": list(range(len(ds))), "val": [], "test": []},
@@ -417,6 +400,7 @@ def print_summary(res, metric):
 # ------------------------------------------------------------------ main
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    # data
     ap.add_argument("--image-dir", default="datasets/cropped/SDA")
     ap.add_argument("--mask-dir", default="datasets/cropped/PGs")
     ap.add_argument("--orientation-dir", default=None)
@@ -424,15 +408,14 @@ def parse_args():
     ap.add_argument("--group-by", default="map", choices=["location", "map"])
     ap.add_argument("--list-maps", action="store_true", help="print the maps and crop counts and exit")
     ap.add_argument("--experiments-dir", default="experiments/holdout_cv")
-    # step 1: test set
     ap.add_argument("--test-maps", nargs="+", default=None,
-                    help="whole map(s) held out as the test set, e.g. 1_midt_x100 4_indre_x200")
-    # training settings that are NOT in PARAM_GRID
-    ap.add_argument("--cv-epochs", type=int, default=80, help="epochs of every cross-validation run")
+                    help="map(s) held out as the test set, e.g. 1_midt_x100 4_indre_x200")
+    # training (not in PARAM_GRID)
+    ap.add_argument("--cv-epochs", type=int, default=80, help="epochs of every CV run")
     ap.add_argument("--final-epochs", type=int, default=None,
-                    help="epochs of the final models (default: the same as --cv-epochs)")
+                    help="epochs of the final models (default: --cv-epochs)")
     ap.add_argument("--final-epochs-from-cv", action="store_true",
-                    help="final models train for the mean best epoch of the winning combination instead")
+                    help="final models train for the mean best epoch of the winner instead")
     ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--lr", type=float, default=0.003)
     ap.add_argument("--pos-weight", type=float, default=2.0)
@@ -440,18 +423,17 @@ def parse_args():
     ap.add_argument("--momentum", type=float, default=0.9)
     ap.add_argument("--beta2", type=float, default=0.95)
     ap.add_argument("--loss", default="dice_bce", choices=["dice_bce", "bce", "dice_bce_equal"],
-                    help="dice_bce: 1*Dice + 0.001*BCE (Deng 2018, default) | bce: weighted BCE only "
+                    help="dice_bce: 1*Dice + 0.001*BCE (Deng 2018) | bce: weighted BCE "
                          "(Chowdhury 2023) | dice_bce_equal: 0.5*Dice + 0.5*BCE")
+    ap.add_argument("--no-augmentation", action="store_true")
+    ap.add_argument("--no-lr-scheduler", action="store_true", help="constant learning rate")
+    # evaluation
     ap.add_argument("--metric", default="boundary_f1", choices=["boundary_f1", "dice"])
     ap.add_argument("--tolerance", type=int, default=3)
-    ap.add_argument("--no-augmentation", action="store_true")
-    ap.add_argument("--no-lr-scheduler", action="store_true",
-                    help="constant learning rate in every run")
-    ap.add_argument("--threshold", type=float, default=0.5, help="for the whole-scan predictions")
+    ap.add_argument("--threshold", type=float, default=0.5, help="for the whole-map predictions")
     ap.add_argument("--full-mask-dir", default=None,
                     help="folder with <map>_full.png (default: PGs_full next to --mask-dir)")
-    ap.add_argument("--skip-final-all", action="store_true",
-                    help="skip step 5 (the model on ALL maps incl. the test maps)")
+    ap.add_argument("--skip-final-all", action="store_true", help="skip step 5")
     return ap.parse_args()
 
 
@@ -471,7 +453,7 @@ def main():
             print(f"  {m:30s} {counts[m]} crops")
         return
 
-    # ---- step 1: test maps (same for every modality)
+    # step 1: test maps (the same for every modality)
     if not args.test_maps:
         raise SystemExit(f"Give --test-maps. Maps: {maps}")
     unknown = set(args.test_maps) - set(maps)
@@ -500,18 +482,18 @@ def main():
         split = make_split(ds, args.test_maps, cv_maps, args.group_by)
         base = base_train_kwargs(args, mod)
 
-        # step 2: cross-validated hyperparameter search (test maps never used)
+        # step 2: cross-validation (the test maps are not used)
         drops = cv_search(mod, base, combos, split, args, res, progress)
         best_params, final_epochs, milestones, schedule = choose_final_settings(mod, drops, args, res)
 
-        # steps 3+4: final model on all non-test maps, evaluated once on the test maps
+        # steps 3+4: final model on all non-test maps, tested on the test maps
         final_kwargs = dict(base, **{TRAIN_ARG[k]: v for k, v in best_params.items()},
                             num_epochs=final_epochs, seed=0, lr_milestones=milestones)
         row = {"modality": mod, **best_params, "final_epochs": final_epochs,
                "final_lr_schedule": schedule}
         row.update(train_and_test(mod, ds, final_kwargs, split, args, res, progress))
 
-        # step 5: final model on ALL crops, for use on new data (not evaluated)
+        # step 5: final model on every crop (not evaluated)
         if not args.skip_final_all:
             row["final_all_run"] = str(train_final_all(mod, ds, final_kwargs, res, progress))
         res.final.append(row)

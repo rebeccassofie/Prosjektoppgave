@@ -6,7 +6,13 @@ files under --image-root, and for each pair:
      check, see align_mask_to_image), fills NaN pixels with the nearest
      grain, and removes tiny regions
   2. Converts it to a binary boundary image (white background, black lines)
-  3. Saves the FULL boundary mask as <sample>_<location>_<mag>_full.png
+  3. Saves the images the crops are cut from -- the area covered by the crops,
+     i.e. without the leftover edge strips (see 4):
+       PGs_full/<sample>_<location>_<mag>_full.png      (boundary mask)
+       SDA_full/<sample>_<location>_<mag>_iq_full.png   (iq,  min-max scaled over this area)
+       SDA_full/<sample>_<location>_<mag>_adp_full.png  (adp, min-max scaled over this area)
+     The crops in SDA/ are scaled per crop, so the grey levels of a crop and the same
+     area in the full image differ slightly. The full images are for viewing/figures.
   4. Crops the boundary mask, iq, and adp into non-overlapping
      --crop-size x --crop-size tiles (leftover edge strips are dropped, not
      padded), using the SAME tile grid for all three so crop N always
@@ -34,84 +40,14 @@ Usage (run from the project root):
 import argparse
 from pathlib import Path
 import numpy as np
-from skimage.segmentation import find_boundaries
 
-from scripts.inspect.inspect_orientation_maps import find_scans, load_scan
+from src.orientation import load_orientation_inputs
 from src.mask_utils import (
     build_pairs, load_mat_array, align_mask_to_image,
     fill_nan_nearest, denoise_labels, mask_to_binary_boundary,
     crop_non_overlapping, save_float01_as_png, normalize_for_display,
     remove_small_regions
 )
-
-# all 8 flips/rotations of a (H, W[, C]) array
-DIHEDRAL = {
-    "as-is": lambda a: a, "transpose": lambda a: a.swapaxes(0, 1),
-    "flip up-down": lambda a: a[::-1], "flip left-right": lambda a: a[:, ::-1],
-    "rotate 180": lambda a: np.rot90(a, 2), "rotate 90": lambda a: np.rot90(a, 1),
-    "rotate 270": lambda a: np.rot90(a, 3), "anti-transpose": lambda a: np.rot90(a, 2).swapaxes(0, 1),
-}
-
-
-def scan_names(pair):
-    """Possible names of this scan in the orientation folders. Most lack the
-    magnification (1_midt vs 1_midt_x200), so try the full key first, then without it."""
-    return [f"{pair['sample']}_{pair['location']}_{pair['magnification']}",
-            f"{pair['sample']}_{pair['location']}"]
-
-
-def find_alignment(mis, iq):
-    """Which flip/rotation makes the misorientation map line up with the IQ map.
-    IQ is dark on boundaries, where misorientation is high, so the right one gives the
-    most negative correlation. Returns the DIHEDRAL name, or None if no shape fits."""
-    iq_flat = np.nan_to_num(iq.astype(float), nan=np.nanmean(iq)).ravel()
-    corr = {name: np.corrcoef(f(mis).ravel(), iq_flat)[0, 1]
-            for name, f in DIHEDRAL.items() if f(mis).shape == iq.shape}
-    if not corr:
-        print(f"  orientation map has shape {mis.shape}, IQ has {iq.shape} -- cannot be lined up, skipped")
-        return None
-    best = min(corr, key=corr.get)
-    print(f"  orientation maps aligned with '{best}' "
-          f"(corr with IQ {corr[best]:.2f}; as-is {corr.get('as-is', float('nan')):.2f})")
-    if best != "as-is":
-        print("  !! orientation map is flipped/rotated relative to IQ -- check the figure")
-    if corr[best] > -0.1:
-        print("  !! weak correlation with IQ -- alignment uncertain, check before training")
-    return best
-
-
-def load_orientation_inputs(pair, iq, feature_dir, map_root):
-    """Loads the misorientation feature and the raw Euler angles for this scan and turns
-    both with the same flip/rotation so they line up with IQ/ADP and the mask.
-    Returns {"mis": (H, W, 1), "euler": (H, W, 3)} -- only the ones found -- or {}."""
-    names = scan_names(pair)
-    feature_dir, map_root = Path(feature_dir), Path(map_root)
-    feat_path = next((feature_dir / f"{n}.npy" for n in names
-                      if (feature_dir / f"{n}.npy").exists()), None)
-    scans = {"_".join(f.relative_to(map_root).parts): f for f in find_scans(map_root)}
-    euler_folder = next((scans[n] for n in names if n in scans), None)
-
-    arrays = {}
-    if feat_path is not None:
-        arrays["mis"] = np.load(feat_path)[..., :1]   # only the 1 px misorientation
-    if euler_folder is not None:
-        arrays["euler"] = load_scan(euler_folder)[0]           # (H, W, 3), radians
-    missing = [n for n in ("mis", "euler") if n not in arrays]
-    if missing:
-        print(f"  no {' / '.join(missing)} found for {' or '.join(names)} -- those crops skipped")
-    if not arrays:
-        return {}
-
-    # the alignment is found from the misorientation map (or computed from the Euler angles)
-    if "mis" in arrays:
-        mis = arrays["mis"][..., 0]
-    else:
-        from scripts.make_orientation_features import orientation_features
-        mis = orientation_features(arrays["euler"], np.zeros(arrays["euler"].shape[:2]))[..., 0]
-    best = find_alignment(mis, iq)
-    if best is None:
-        return {}
-    return {k: np.ascontiguousarray(DIHEDRAL[best](a), dtype=np.float32) for k, a in arrays.items()}
 
 
 def process_pair(pair, args):
@@ -135,16 +71,12 @@ def process_pair(pair, args):
     boundary_full = mask_to_binary_boundary(denoised)
 
     output_dir_full = output_dir / "PGs_full"
+    output_dir_sda_full = output_dir / "SDA_full"
     output_dir_PGs= output_dir / "PGs"
     output_dir_SDA= output_dir / "SDA"
     output_dir_ori = output_dir / "orientation"     # euler/mis .npy crops, kept apart from iq/adp
-    for d in (output_dir_full, output_dir_PGs, output_dir_SDA):
+    for d in (output_dir_full, output_dir_sda_full, output_dir_PGs, output_dir_SDA):
         d.mkdir(parents=True, exist_ok=True)
-
-    # Save the full mask
-    full_path = output_dir_full / f"{key}_full.png"
-    save_float01_as_png(boundary_full, full_path)
-    print(f"saved full mask -> {full_path.name}  (shape={boundary_full.shape})")
 
     # Crop mask, iq, adp using the SAME grid so indices line up
     mask_tiles = crop_non_overlapping(boundary_full, crop_size)
@@ -156,6 +88,14 @@ def process_pair(pair, args):
         print(f"  WARNING: {key} is smaller than {crop_size}x{crop_size} "
               f"({boundary_full.shape}) -- no crops produced.")
         return 0
+
+    # Save the images the crops come from: the area covered by the crop grid
+    h = (boundary_full.shape[0] // crop_size) * crop_size
+    w = (boundary_full.shape[1] // crop_size) * crop_size
+    save_float01_as_png(boundary_full[:h, :w], output_dir_full / f"{key}_full.png")
+    save_float01_as_png(normalize_for_display(iq[:h, :w]), output_dir_sda_full / f"{key}_iq_full.png")
+    save_float01_as_png(normalize_for_display(adp[:h, :w]), output_dir_sda_full / f"{key}_adp_full.png")
+    print(f"saved full images ({h}x{w}, from {boundary_full.shape}) -> PGs_full/, SDA_full/")
 
     for (idx, mask_tile), (_, iq_tile), (_, adp_tile) in zip(mask_tiles, iq_tiles, adp_tiles):
         save_float01_as_png(mask_tile, output_dir_PGs / f"{key}_{idx}.png")
@@ -181,7 +121,7 @@ def parse_args():
     ap.add_argument("--mask-root", default="datasets/raw/PGs", help="MTEX .mat masks")
     ap.add_argument("--image-root", default="datasets/raw/SDA", help="iq/adp .npy maps")
     ap.add_argument("--output-dir", default="datasets/cropped")
-    ap.add_argument("--crop-size", type=int, default=512)
+    ap.add_argument("--crop-size", type=int, default=128)
     ap.add_argument("--mode-filter-radius", type=int, default=0,
                     help="0 = off (was 3); the mode filter erased real boundaries")
     ap.add_argument("--min-region-size", type=int, default=50)

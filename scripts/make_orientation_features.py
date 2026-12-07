@@ -16,37 +16,8 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from orix.quaternion import Orientation
-from orix.quaternion.symmetry import Oh
 
-from scripts.inspect.inspect_orientation_maps import find_scans, load_scan
-
-MAX_CUBIC_MIS = 62.8   # largest possible misorientation between two cubic crystals (deg)
-
-
-def neighbour_misorientation(ori, valid, step=1):
-    """Max symmetry-aware misorientation (deg) from each pixel to the pixels `step` px
-    up, down, left and right. Not-indexed neighbours are ignored."""
-    h, w = ori.shape
-    out = np.zeros((h, w))
-    right = np.asarray(ori[:, :-step].angle_with(ori[:, step:], degrees=True))  # (h, w-step)
-    down = np.asarray(ori[:-step, :].angle_with(ori[step:, :], degrees=True))   # (h-step, w)
-    right[~(valid[:, :-step] & valid[:, step:])] = 0
-    down[~(valid[:-step, :] & valid[step:, :])] = 0
-    out[:, :-step] = np.maximum(out[:, :-step], right)   # pixel vs its right neighbour
-    out[:, step:] = np.maximum(out[:, step:], right)     # pixel vs its left neighbour
-    out[:-step, :] = np.maximum(out[:-step, :], down)    # pixel vs the one below
-    out[step:, :] = np.maximum(out[step:, :], down)      # pixel vs the one above
-    return out
-
-
-def orientation_features(euler, phases):
-    """(H, W, 1) float32: misorientation to the nearest neighbours / 62.8."""
-    h, w, _ = euler.shape
-    valid = phases >= 0
-    ori = Orientation.from_euler(euler.reshape(-1, 3), symmetry=Oh).reshape(h, w)
-    mis = neighbour_misorientation(ori, valid, 1) / MAX_CUBIC_MIS
-    return mis[..., None].astype(np.float32)
+from src.orientation import find_scans, load_scan, orientation_features
 
 
 def main():

@@ -83,10 +83,10 @@ def test_build_scheduler():
 
 
 def test_build_criterion_bce_only():
-    """With "bce" the loss is exactly the (weighted) BCE."""
+    """With "bce" the loss is exactly plain BCE (pos_weight 1)."""
     logits, masks = torch.randn(2, 1, 8, 8), (torch.rand(2, 1, 8, 8) > 0.5).float()
-    expected = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor([2.0]))(logits, masks)
-    assert build_criterion("bce", 2.0, "cpu")(logits, masks).item() == pytest.approx(expected.item())
+    expected = torch.nn.BCEWithLogitsLoss()(logits, masks)
+    assert build_criterion("bce")(logits, masks).item() == pytest.approx(expected.item())
 
 
 def test_history_csv_round_trip(tmp_path):

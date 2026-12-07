@@ -18,7 +18,7 @@ Output in experiments/holdout_cv/<date>/run<N>/ (the CSVs are updated after ever
   final.csv            test scores per modality
   final_per_map.csv    test scores per modality and test map
   test_maps.csv        the test crops
-  plots/<modality>/    heatmap of the grid and training curves
+  plots/<modality>/    training curves (and a heatmap if PARAM_GRID has two parameters)
   runs/<modality>/     cv/<combination>/fold<NN>_<map>/, final_train/ (steps 3-4), final_all/ (step 5)
 
 Usage (from the project root):
@@ -51,11 +51,9 @@ MODALITIES = ["iq", "adp", "mis", "euler", "mis_adp"]
 # hyperparameters searched in step 2 (every combination x every fold is one training run)
 PARAM_GRID = {
     "lr": [3e-4, 1e-3, 3e-3, 1e-2],
-    "pos_weight": [1.0],                  # earlier: [2.0, 5.0, 8.0, 10.3]
 }
 # argument name in train_model for each grid parameter
-TRAIN_ARG = {"lr": "learning_rate", "pos_weight": "pos_weight_value",
-             "optimizer": "optimizer_name", "momentum": "momentum",
+TRAIN_ARG = {"lr": "learning_rate", "optimizer": "optimizer_name", "momentum": "momentum",
              "beta2": "beta2", "batch_size": "batch_size"}
 
 
@@ -76,7 +74,7 @@ def crop_key(sample):
 
 
 def combo_name(params):
-    """Folder name of a combination, e.g. 'lr0.001_pos_weight1'."""
+    """Folder name of a combination, e.g. 'lr0.001_batch_size16'."""
     return "_".join(f"{k}{v:g}" if isinstance(v, (int, float)) else f"{k}{v}"
                     for k, v in params.items())
 
@@ -216,7 +214,7 @@ def base_train_kwargs(args, modality):
     """train_model settings that are the same for every run of one modality."""
     return dict(image_dir=args.image_dir, mask_dir=args.mask_dir,
                 orientation_dir=args.orientation_dir,
-                learning_rate=args.lr, pos_weight_value=args.pos_weight,
+                learning_rate=args.lr,
                 batch_size=args.batch_size, optimizer_name=args.optimizer,
                 momentum=args.momentum, beta2=args.beta2, loss=args.loss,
                 use_augmentation=not args.no_augmentation,
@@ -418,12 +416,11 @@ def parse_args():
                     help="final models train for the mean best epoch of the winner instead")
     ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--lr", type=float, default=0.003)
-    ap.add_argument("--pos-weight", type=float, default=2.0)
     ap.add_argument("--optimizer", default="rmsprop", choices=["adam", "adamw", "sgd", "rmsprop"])
     ap.add_argument("--momentum", type=float, default=0.9)
     ap.add_argument("--beta2", type=float, default=0.95)
     ap.add_argument("--loss", default="dice_bce", choices=["dice_bce", "bce", "dice_bce_equal"],
-                    help="dice_bce: 1*Dice + 0.001*BCE (Deng 2018) | bce: weighted BCE "
+                    help="dice_bce: 1*Dice + 0.001*BCE (Deng 2018) | bce: BCE only "
                          "(Chowdhury 2023) | dice_bce_equal: 0.5*Dice + 0.5*BCE")
     ap.add_argument("--no-augmentation", action="store_true")
     ap.add_argument("--no-lr-scheduler", action="store_true", help="constant learning rate")

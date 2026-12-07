@@ -62,10 +62,10 @@ def build_optimizer(name, params, learning_rate, momentum=0.9, beta2=0.999):
     raise ValueError(f"Unknown optimizer: {name}. Choose from adam, adamw, sgd, rmsprop.")
 
 
-def build_criterion(loss, pos_weight_value, device):
+def build_criterion(loss):
     """Weighted sum of Dice and BCE, with the weights from LOSSES[loss]."""
     w_dice, w_bce, _ = LOSSES[loss]
-    bce_loss = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([pos_weight_value]).to(device))
+    bce_loss = nn.BCEWithLogitsLoss()      # no pos_weight: both classes count the same
     dice_loss = DiceLoss()
 
     def criterion(outputs, masks):
@@ -204,7 +204,7 @@ def plot_prediction_grid(model, dataset, device, save_path, num_samples=6,
 # ------------------------------------------------------------------ training
 def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs",
                 orientation_dir=None,
-                learning_rate=0.0003, pos_weight_value=3.0, batch_size=16,
+                learning_rate=0.0003, batch_size=16,
                 num_epochs=80, experiments_dir="experiments/training",
                 num_prediction_samples=6,
                 save_history=True, verbose=True, use_augmentation=True,
@@ -229,8 +229,8 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         train_frac,     otherwise a random split of the crops
         val_frac
     Training
-        loss            "dice_bce" (1*Dice + 0.001*BCE), "bce" (weighted BCE) or
-                        "dice_bce_equal" (0.5/0.5). pos_weight_value weights the boundary class.
+        loss            "dice_bce" (1*Dice + 0.001*BCE), "bce" (BCE only) or
+                        "dice_bce_equal" (0.5/0.5)
         momentum, beta2 beta1/beta2 for Adam(W); momentum/alpha for RMSprop
         lr_milestones   halve the LR after these epochs instead of ReduceLROnPlateau
         seed            fixes the model initialisation and batch order
@@ -263,7 +263,7 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         "image_dir": image_dir, "mask_dir": mask_dir,
         "orientation_dir": ((orientation_dir or "default: 'orientation' next to image_dir")
                             if modality in ORIENTATION_MODALITIES else ""),
-        "learning_rate": learning_rate, "pos_weight_value": pos_weight_value,
+        "learning_rate": learning_rate,
         "loss": f"{loss} ({LOSSES[loss][2]})",
         "batch_size": batch_size, "num_epochs": num_epochs,
         "use_augmentation": use_augmentation, "optimizer_name": optimizer_name,
@@ -320,7 +320,7 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
 
     # model, loss, optimizer
     model = build_model(train_dataset.in_channels).to(device)
-    criterion = build_criterion(loss, pos_weight_value, device)
+    criterion = build_criterion(loss)
     optimizer = build_optimizer(optimizer_name, model.parameters(), learning_rate,
                                 momentum=momentum, beta2=beta2)
     scheduler = build_scheduler(optimizer, use_lr_scheduler, lr_milestones)

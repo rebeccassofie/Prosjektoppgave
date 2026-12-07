@@ -150,14 +150,14 @@ def test_make_orientation_features(tmp_path, monkeypatch):
 # holdout_cv.py: helpers
 
 def test_combo_name():
-    assert holdout_cv.combo_name({"lr": 0.001, "pos_weight": 1.0}) == "lr0.001_pos_weight1"
+    assert holdout_cv.combo_name({"lr": 0.001, "batch_size": 16}) == "lr0.001_batch_size16"
     assert holdout_cv.combo_name({"optimizer": "adam"}) == "optimizeradam"
 
 
 def test_grid_combinations(monkeypatch):
-    monkeypatch.setattr(holdout_cv, "PARAM_GRID", {"lr": [1, 2], "pos_weight": [3, 4, 5]})
+    monkeypatch.setattr(holdout_cv, "PARAM_GRID", {"lr": [1, 2], "batch_size": [3, 4, 5]})
     combos = holdout_cv.grid_combinations()
-    assert len(combos) == 6 and combos[0] == {"lr": 1, "pos_weight": 3}
+    assert len(combos) == 6 and combos[0] == {"lr": 1, "batch_size": 3}
 
 
 def test_lr_drop_epochs():
@@ -200,7 +200,7 @@ def test_write_csv(tmp_path):
 def test_holdout_cv(crop_dir, tmp_path, monkeypatch):
     """Two CV folds of 1 epoch, the final model, the test and the model on all maps."""
     monkeypatch.setattr(src.train, "build_model", lambda c: build_model(c, encoder_weights=None))
-    monkeypatch.setattr(holdout_cv, "PARAM_GRID", {"lr": [1e-3], "pos_weight": [1.0]})
+    monkeypatch.setattr(holdout_cv, "PARAM_GRID", {"lr": [1e-3]})
     test_map = MAPS[2]
     full = np.ones((SIZE, SIZE * N_CROPS))
     full[:, SIZE // 2::SIZE] = 0

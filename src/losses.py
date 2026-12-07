@@ -2,10 +2,10 @@
 import torch
 import torch.nn as nn
 
-# for each loss: (Dice weight, BCE weight, description). BCE always uses pos_weight.
+# for each loss: (Dice weight, BCE weight, description). BCE is unweighted (pos_weight 1).
 LOSSES = {
     "dice_bce": (1.0, 0.001, "1*Dice + 0.001*BCE"),
-    "bce": (0.0, 1.0, "weighted BCE"),
+    "bce": (0.0, 1.0, "BCE"),
     "dice_bce_equal": (0.5, 0.5, "0.5*Dice + 0.5*BCE"),
 }
 

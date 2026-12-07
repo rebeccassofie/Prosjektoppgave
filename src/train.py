@@ -15,6 +15,14 @@ from src.losses import DiceLoss
 from src.evaluate import evaluate_model
 
 
+# loss name -> (Dice weight, BCE weight, description); BCE always uses pos_weight
+LOSSES = {
+    "dice_bce": (1.0, 0.001, "1*Dice + 0.001*BCE"),
+    "bce": (0.0, 1.0, "weighted BCE"),
+    "dice_bce_equal": (0.5, 0.5, "0.5*Dice + 0.5*BCE"),
+}
+
+
 def run_epoch(model, loader, criterion, device, optimizer=None):
     is_training = optimizer is not None
     model.train() if is_training else model.eval()
@@ -44,6 +52,17 @@ def group_of(map_key, group_by="location"):
     if group_by == "location":
         return location_key(map_key)
     raise ValueError(f"group_by must be 'map' or 'location', got {group_by!r}")
+
+
+def build_model(in_channels, encoder_weights="imagenet"):
+    """The network used everywhere. Change the architecture HERE only; scripts that load a
+    trained model (scripts/holdout_cv.py) call this with encoder_weights=None."""
+    return smp.UnetPlusPlus(
+        encoder_name="resnet18",      # the pretrained backbone
+        encoder_weights=encoder_weights,   # use None to start from random weights
+        in_channels=in_channels,      # 1-4 depending on modality
+        classes=1,                    # one output: boundary / not boundary
+    )
 
 
 def get_device():
@@ -104,7 +123,7 @@ def save_predicted_masks(model, dataset, device, output_dir, idx_to_split=None):
             filename = sample["name"]
 
             if idx_to_split is not None:
-                split_dir = output_dir / idx_to_split[i]
+                split_dir = output_dir / idx_to_split.get(i, "not_used")
                 split_dir.mkdir(parents=True, exist_ok=True)
                 save_path = split_dir / filename
             else:
@@ -194,7 +213,9 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
                  modality="both", metric="boundary_f1", tolerance=3,
                  momentum=0.9, beta2=0.95,
                  save_visualizations=True, use_lr_scheduler=True,
-                 test_groups=None, val_groups=None, group_by="location", seed=None):
+                 test_groups=None, val_groups=None, group_by="location", seed=None,
+                 run_dir=None, split_indices=None, lr_milestones=None, extra_test_splits=None,
+                 loss="dice_bce"):
     """Trains a UNet with the given hyperparameters.
 
     Every call creates a new run directory at
@@ -231,15 +252,43 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
 
     seed: if given, fixes the random model initialisation and batch order.
 
+    run_dir: save the run in exactly this folder instead of a new
+    experiments_dir/<date>/run<N>/ (used by scripts/cross_validate.py).
+
+    loss: which loss to train with (see LOSSES):
+        "dice_bce"       1 * Dice + 0.001 * BCE (Deng et al. 2018) -- pos_weight has
+                         almost no effect here
+        "bce"            weighted BCE only, with pos_weight on the boundary class
+                         (as Chowdhury et al. 2023)
+        "dice_bce_equal" 0.5 * Dice + 0.5 * BCE
+    split_indices: {"train": [...], "val": [...], "test": [...]} -- use exactly these
+    dataset indices (used by scripts/holdout_cv.py). Overrides test_groups and the random
+    split. "val" may be empty: then there is no validation, the model after the LAST epoch
+    is kept, and the LR scheduler follows the training loss instead of the validation loss.
+
+    lr_milestones: list of epochs after which the learning rate is halved (a FIXED schedule,
+    MultiStepLR) instead of ReduceLROnPlateau. Used by scripts/holdout_cv.py for the final
+    models, which have no validation set. Ignored if use_lr_scheduler is False.
+
+    extra_test_splits: {name: [dataset indices]} -- extra sets evaluated once at the end with
+    the same model as the test set (e.g. a held-out map, or the test crops of each map).
+    Their loss and score are written to <run_dir>/extra_test_scores.csv.
+
     Returns (run_dir, best_val_loss, best_val_score, best_train_loss,
     test_loss, test_score).
     """
     if seed is not None:
         torch.manual_seed(seed)
+    if loss not in LOSSES:
+        raise ValueError(f"loss must be one of {list(LOSSES)}, got {loss!r}")
     if metric not in ("boundary_f1", "dice"):
         raise ValueError(f"metric must be 'boundary_f1' or 'dice', got {metric!r}")
 
-    run_dir = create_run_dir(experiments_dir)
+    if run_dir is None:
+        run_dir = create_run_dir(experiments_dir)
+    else:
+        run_dir = Path(run_dir)
+        run_dir.mkdir(parents=True, exist_ok=False)
     checkpoint_path = run_dir / "best_unet.pth"
     history_path = run_dir / "history.csv"
 
@@ -251,6 +300,7 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         "orientation_dir": ((orientation_dir or "default: 'orientation' next to image_dir")
                             if modality in ORIENTATION_MODALITIES else ""),
         "learning_rate": learning_rate, "pos_weight_value": pos_weight_value,
+        "loss": f"{loss} ({LOSSES[loss][2]})",
         "batch_size": batch_size, "num_epochs": num_epochs,
         "use_augmentation": use_augmentation, "optimizer_name": optimizer_name,
         "momentum": momentum, "beta2": beta2 if optimizer_name.lower() != "sgd" else "",
@@ -258,7 +308,11 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         "in_channels": MODALITY_CHANNELS[modality],
         "metric": metric, "tolerance": tolerance if metric == "boundary_f1" else "",
         "use_lr_scheduler": use_lr_scheduler,
-        "split": ("by " + group_by if test_groups is not None else "random crops"),
+        "lr_schedule": ("none" if not use_lr_scheduler
+                        else f"halve after epochs {list(lr_milestones)}" if lr_milestones is not None
+                        else "ReduceLROnPlateau(factor 0.5, patience 6)"),
+        "split": ("explicit indices" if split_indices is not None
+                  else "by " + group_by if test_groups is not None else "random crops"),
         "test_groups": " ".join(test_groups) if test_groups else "",
         "val_groups": " ".join(val_groups) if val_groups else "",
         "seed": "" if seed is None else seed,
@@ -277,7 +331,16 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
                                         orientation_dir=orientation_dir)
 
     n = len(plain_dataset)
-    if test_groups is not None:
+    if split_indices is not None:
+        # exact split given by the caller (e.g. held-out test crops + one validation map)
+        train_idx = list(split_indices.get("train", []))
+        val_idx = list(split_indices.get("val", []))
+        test_idx = list(split_indices.get("test", []))
+        if set(train_idx) & set(val_idx) or set(train_idx) & set(test_idx) or set(val_idx) & set(test_idx):
+            raise ValueError("split_indices: a crop is in more than one of train/val/test")
+        if not train_idx:
+            raise ValueError("split_indices: empty training set")
+    elif test_groups is not None:
         # split by scan: no crop from a test/val scan is ever used for training
         groups = [group_of(s["map_key"], group_by) for s in plain_dataset.samples]
         test_set_g, val_set_g = set(test_groups), set(val_groups or [])
@@ -286,7 +349,7 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         test_idx = [i for i, g in enumerate(groups) if g in test_set_g]
         val_idx = [i for i, g in enumerate(groups) if g in val_set_g]
         train_idx = [i for i, g in enumerate(groups) if g not in test_set_g | val_set_g]
-        if not test_idx or not val_idx or not train_idx:
+        if (test_groups and not test_idx) or not val_idx or not train_idx:   # test_groups=[] -> no test set
             raise ValueError(f"Empty split (train {len(train_idx)}, val {len(val_idx)}, "
                              f"test {len(test_idx)}). Groups found: {sorted(set(groups))}")
     else:
@@ -308,6 +371,10 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         idx_to_split[i] = "val"
     for i in test_idx:
         idx_to_split[i] = "test"
+    for name, idx in (extra_test_splits or {}).items():   # e.g. a held-out map -> predicted_label/new_map/
+        if ":" not in name:
+            for i in idx:
+                idx_to_split.setdefault(i, name)
 
     train_set = Subset(train_dataset, train_idx)
     val_set = Subset(plain_dataset, val_idx)
@@ -318,27 +385,31 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
     test_loader = DataLoader(test_set, batch_size=batch_size)
 
     #model = UNet(n_classes=1, n_channels=train_dataset.in_channels).to(device)
-    model = smp.UnetPlusPlus(
-        encoder_name="resnet18",      # the pretrained backbone
-        encoder_weights="imagenet",   # use None to start from random weights
-        in_channels=train_dataset.in_channels,  # 1-4 depending on modality
-        classes=1,                    # one output: boundary / not boundary
-    ).to(device)
-
+    model = build_model(train_dataset.in_channels).to(device)
+    
     pos_weight = torch.tensor([pos_weight_value]).to(device)
-    bce_loss = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+    bce_loss = nn.BCEWithLogitsLoss(pos_weight=pos_weight) # if weighted, use argument pos_weight=pos_weight
     dice_loss = DiceLoss()
 
+    w_dice, w_bce, _ = LOSSES[loss]
+
     def criterion(outputs, masks):
-        bce = bce_loss(outputs, masks)
-        dice = dice_loss(outputs, masks)
-        return 0.5 * bce + 0.5 * dice
+        total = 0.0
+        if w_bce:
+            total = total + w_bce * bce_loss(outputs, masks)
+        if w_dice:
+            total = total + w_dice * dice_loss(outputs, masks)
+        return total
 
     optimizer = build_optimizer(optimizer_name, model.parameters(), learning_rate,
                                 momentum=momentum, beta2=beta2)
 
     scheduler = None
-    if use_lr_scheduler:
+    if use_lr_scheduler and lr_milestones is not None:
+        # fixed schedule: halve the learning rate after the given epochs
+        scheduler = torch.optim.lr_scheduler.MultiStepLR(
+            optimizer, milestones=sorted(int(m) for m in lr_milestones), gamma=0.5)
+    elif use_lr_scheduler:
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             optimizer, mode="min", factor=0.5, patience=6, min_lr=1e-6
         )
@@ -352,9 +423,12 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         # LR used for this epoch (read before the scheduler may lower it)
         current_lr = optimizer.param_groups[0]["lr"]
         train_loss = run_epoch(model, train_loader, criterion, device, optimizer)
-        # loss and score in a single pass over the validation set
-        val_loss, val_score = evaluate_model(model, val_loader, criterion, device,
-                                             metric=metric, tolerance=tolerance)
+        # loss and score in a single pass over the validation set (if there is one)
+        if val_idx:
+            val_loss, val_score = evaluate_model(model, val_loader, criterion, device,
+                                                 metric=metric, tolerance=tolerance)
+        else:
+            val_loss = val_score = float("nan")
 
         #to avoid ugly plots
         if train_loss > 1:
@@ -362,8 +436,11 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         if val_loss > 1:
             val_loss = 1
 
-        if scheduler is not None:
-            scheduler.step(val_loss)
+        if isinstance(scheduler, torch.optim.lr_scheduler.MultiStepLR):
+            scheduler.step()                      # fixed schedule: only counts epochs
+        elif scheduler is not None:
+            # no validation set: the scheduler follows the training loss instead
+            scheduler.step(val_loss if val_idx else train_loss)
         history.append((train_loss, val_loss, val_score, current_lr))
 
         if verbose:
@@ -375,7 +452,12 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
                 f"lr: {current_lr:.2e}"
             )
 
-        if val_score > best_val_score:
+        if not val_idx:
+            # no validation set: keep the model after the last epoch
+            best_val_loss, best_val_score, best_train_loss = val_loss, val_score, train_loss
+            if epoch == num_epochs:
+                torch.save(model.state_dict(), checkpoint_path)
+        elif val_score > best_val_score:
             best_val_score = val_score
             best_val_loss = val_loss
             best_train_loss = train_loss
@@ -386,11 +468,29 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
     # Final, one-time evaluation on the held-out test set using the best
     # checkpoint (selected via validation, never touched by test data).
     model.load_state_dict(torch.load(checkpoint_path, map_location=device))
-    test_loss, test_score = evaluate_model(model, test_loader, criterion, device,
-                                           metric=metric, tolerance=tolerance)
+    if test_idx:
+        test_loss, test_score = evaluate_model(model, test_loader, criterion, device,
+                                               metric=metric, tolerance=tolerance)
+    else:                                       # no test set (e.g. grid search with test_groups=[])
+        test_loss = test_score = float("nan")
 
     if verbose:
         print(f"Test loss: {test_loss:.4f} | Test {metric}: {test_score:.4f}")
+
+    # extra evaluation sets (same model, evaluated once)
+    if extra_test_splits:
+        with open(run_dir / "extra_test_scores.csv", "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["name", "n_crops", "loss", metric])
+            for name, idx in extra_test_splits.items():
+                if not idx:
+                    continue
+                loader = DataLoader(Subset(plain_dataset, list(idx)), batch_size=batch_size)
+                e_loss, e_score = evaluate_model(model, loader, criterion, device,
+                                                 metric=metric, tolerance=tolerance)
+                writer.writerow([name, len(idx), e_loss, e_score])
+                if verbose:
+                    print(f"{name}: loss {e_loss:.4f} | {metric} {e_score:.4f}")
 
     if save_history:
         with open(history_path, "w") as f:
@@ -412,11 +512,15 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
         channel_names = {"stacked": ("Input IQ", "Input ADP"),
                          "mis": ("Misorientation",), "euler": euler_names,
                          "mis_adp": ("Misorientation", "ADP"),
+                         "mispag": ("Misorientation 20-47°",),
+                         "mispag_adp": ("Misorientation 20-47°", "ADP"),
                          "euler_adp": euler_names + ("ADP",),
                          }.get(modality, (f"Input image ({modality})",))
-        plot_prediction_grid(model, test_set, device, run_dir / "predictions.png",  # always test
-                              num_samples=num_prediction_samples,
-                              channel_names=channel_names)
+        if test_idx or val_idx:   # nothing to show if the model was trained on all crops
+            plot_prediction_grid(model, test_set if test_idx else val_set, device,  # test if there is one
+                                  run_dir / "predictions.png",
+                                  num_samples=num_prediction_samples,
+                                  channel_names=channel_names)
         save_predicted_masks(model, plain_dataset, device, run_dir / "predicted_label", idx_to_split)
 
         if verbose:

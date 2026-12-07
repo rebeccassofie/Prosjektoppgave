@@ -1,6 +1,7 @@
-"""Reading training histories (history.csv) and plotting them over cross-validation folds.
+"""Plotting training histories: one run (plot_training_history, used by src/train.py),
+and history.csv files read back and plotted over cross-validation folds.
 
-Shared by scripts/cross_validate.py and scripts/holdout_cv.py.
+Shared by src/train.py and scripts/holdout_cv.py.
 """
 import matplotlib
 matplotlib.use("Agg")
@@ -114,3 +115,34 @@ def make_history_plots(history_rows, metric, cv_dir):
     if len(mods) > 1:
         plot_mean_history(history_rows, cv_dir / "history_mean_all.png", metric,
                           title="Mean $\\pm$ std over folds")
+
+
+def plot_training_history(history, save_path, metric="boundary_f1"):
+    train_losses, val_losses, val_scores, lrs = zip(*history)
+    epochs = range(1, len(train_losses) + 1)
+    metric_label = "boundary F1" if metric == "boundary_f1" else "Dice"
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(16, 4))
+
+    ax1.plot(epochs, train_losses, marker="o", label="Train loss")
+    ax1.plot(epochs, val_losses, marker="o", label="Val loss")
+    ax1.set_xlabel("Epoch")
+    ax1.set_ylabel("Loss")
+    ax1.set_title("Loss per epoch")
+    ax1.set_ylim(top=1.0) #avoid ugly val loss plot
+    ax1.legend()
+
+    ax2.plot(epochs, val_scores, marker="o", color="green")
+    ax2.set_xlabel("Epoch")
+    ax2.set_ylabel(f"Validation {metric_label} score")
+    ax2.set_title(f"Validation {metric_label} score per epoch")
+
+    ax3.plot(epochs, lrs, marker="o", color="purple")
+    ax3.set_yscale("log")
+    ax3.set_xlabel("Epoch")
+    ax3.set_ylabel("Learning rate")
+    ax3.set_title("Learning rate per epoch")
+
+    plt.tight_layout()
+    plt.savefig(save_path, dpi=150)
+    plt.close(fig)

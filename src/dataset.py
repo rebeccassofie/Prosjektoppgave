@@ -47,6 +47,16 @@ def location_key(map_key):
     return map_key
 
 
+def group_of(map_key, group_by="location"):
+    """The cross-validation group a crop belongs to: its scan ("map") or its
+    <sample>_<location> ("location", so magnifications of one place stay together)."""
+    if group_by == "map":
+        return map_key
+    if group_by == "location":
+        return location_key(map_key)
+    raise ValueError(f"group_by must be 'map' or 'location', got {group_by!r}")
+
+
 # number of input channels per modality
 MODALITY_CHANNELS = {"both": 1, "iq": 1, "adp": 1, "stacked": 2}
 MODALITY_CHANNELS.update({m: n + int(adp) for m, (_, n, adp) in ORIENTATION_SPECS.items()})

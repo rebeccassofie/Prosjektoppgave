@@ -64,11 +64,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from src.dataset import SegmentationDataset
+from src.dataset import SegmentationDataset, group_of
 from src.experiment_utils import create_run_dir
-from src.history_plots import make_history_plots, read_history
+from src.history_plots import make_history_plots, plot_training_history, read_history
 from src.predict import predict_scan
-from src.train import group_of, plot_training_history, train_model
+from src.train import train_model
 
 MODALITIES = ["iq", "adp", "mis", "euler", "mis_adp"]
 

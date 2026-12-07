@@ -11,25 +11,17 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import segmentation_models_pytorch as smp
 import torch
 from PIL import Image
 
 from src.dataset import SegmentationDataset, location_key
 from src.evaluate import _boundary_prf_single
+from src.model import build_model, get_device
 
 
 def read_params(run_dir):
     with open(Path(run_dir) / "params.csv") as f:
         return {row["parameter"]: row["value"] for row in csv.DictReader(f)}
-
-
-def get_device():
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
 
 
 def crop_index(name):
@@ -87,8 +79,7 @@ def predict_scan(run_dir, scan, full_mask_dir=None, threshold=0.5, tolerance=3, 
 
     # ---- predict every crop of the scan
     device = get_device()
-    model = smp.UnetPlusPlus(encoder_name="resnet18", encoder_weights=None,
-                             in_channels=int(p["in_channels"]), classes=1).to(device)
+    model = build_model(int(p["in_channels"]), encoder_weights=None).to(device)
     model.load_state_dict(torch.load(run_dir / "best_unet.pth", map_location=device))
     model.eval()
 

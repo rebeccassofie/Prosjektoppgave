@@ -5,22 +5,14 @@ from pathlib import Path
 import csv
 import matplotlib.pyplot as plt
 from PIL import Image
-import segmentation_models_pytorch as smp
 
 from src.experiment_utils import create_run_dir
-from src.model import UNet
+from src.model import build_model, get_device
 from src.dataset import (SegmentationDataset, build_train_transform,
-                         MODALITY_CHANNELS, ORIENTATION_MODALITIES, location_key)
-from src.losses import DiceLoss
+                         MODALITY_CHANNELS, ORIENTATION_MODALITIES, group_of)
+from src.losses import DiceLoss, LOSSES
 from src.evaluate import evaluate_model
-
-
-# loss name -> (Dice weight, BCE weight, description); BCE always uses pos_weight
-LOSSES = {
-    "dice_bce": (1.0, 0.001, "1*Dice + 0.001*BCE"),
-    "bce": (0.0, 1.0, "weighted BCE"),
-    "dice_bce_equal": (0.5, 0.5, "0.5*Dice + 0.5*BCE"),
-}
+from src.history_plots import plot_training_history
 
 
 def run_epoch(model, loader, criterion, device, optimizer=None):
@@ -42,35 +34,6 @@ def run_epoch(model, loader, criterion, device, optimizer=None):
             total_loss += loss.item() * images.size(0)
 
     return total_loss / len(loader.dataset)
-
-
-def group_of(map_key, group_by="location"):
-    """The cross-validation group a crop belongs to: its scan ("map") or its
-    <sample>_<location> ("location", so magnifications of one place stay together)."""
-    if group_by == "map":
-        return map_key
-    if group_by == "location":
-        return location_key(map_key)
-    raise ValueError(f"group_by must be 'map' or 'location', got {group_by!r}")
-
-
-def build_model(in_channels, encoder_weights="imagenet"):
-    """The network used everywhere. Change the architecture HERE only; scripts that load a
-    trained model (scripts/holdout_cv.py) call this with encoder_weights=None."""
-    return smp.UnetPlusPlus(
-        encoder_name="resnet18",      # the pretrained backbone
-        encoder_weights=encoder_weights,   # use None to start from random weights
-        in_channels=in_channels,      # 1-4 depending on modality
-        classes=1,                    # one output: boundary / not boundary
-    )
-
-
-def get_device():
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    elif torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
 
 
 def build_optimizer(name, params, learning_rate, momentum=0.9, beta2=0.999):
@@ -132,37 +95,6 @@ def save_predicted_masks(model, dataset, device, output_dir, idx_to_split=None):
             Image.fromarray(out_img).save(save_path)
 
 
-def plot_training_history(history, save_path, metric="boundary_f1"):
-    train_losses, val_losses, val_scores, lrs = zip(*history)
-    epochs = range(1, len(train_losses) + 1)
-    metric_label = "boundary F1" if metric == "boundary_f1" else "Dice"
-
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(16, 4))
-
-    ax1.plot(epochs, train_losses, marker="o", label="Train loss")
-    ax1.plot(epochs, val_losses, marker="o", label="Val loss")
-    ax1.set_xlabel("Epoch")
-    ax1.set_ylabel("Loss")
-    ax1.set_title("Loss per epoch")
-    ax1.set_ylim(top=1.0) #avoid ugly val loss plot
-    ax1.legend()
-
-    ax2.plot(epochs, val_scores, marker="o", color="green")
-    ax2.set_xlabel("Epoch")
-    ax2.set_ylabel(f"Validation {metric_label} score")
-    ax2.set_title(f"Validation {metric_label} score per epoch")
-
-    ax3.plot(epochs, lrs, marker="o", color="purple")
-    ax3.set_yscale("log")
-    ax3.set_xlabel("Epoch")
-    ax3.set_ylabel("Learning rate")
-    ax3.set_title("Learning rate per epoch")
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=150)
-    plt.close(fig)
-
-
 def plot_prediction_grid(model, dataset, device, save_path, num_samples=6,
                          channel_names=("Input image",)):
     """One row per sample: every input channel, then ground truth, then
@@ -216,7 +148,7 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
                  test_groups=None, val_groups=None, group_by="location", seed=None,
                  run_dir=None, split_indices=None, lr_milestones=None, extra_test_splits=None,
                  loss="dice_bce"):
-    """Trains a UNet with the given hyperparameters.
+    """Trains the network from build_model (src/model.py) with the given hyperparameters.
 
     Every call creates a new run directory at
     experiments_dir/<mm.dd.yy>/run<N>/, and saves everything from that run
@@ -384,7 +316,6 @@ def train_model(image_dir="datasets/cropped/SDA", mask_dir="datasets/cropped/PGs
     val_loader = DataLoader(val_set, batch_size=batch_size)
     test_loader = DataLoader(test_set, batch_size=batch_size)
 
-    #model = UNet(n_classes=1, n_channels=train_dataset.in_channels).to(device)
     model = build_model(train_dataset.in_channels).to(device)
     
     pos_weight = torch.tensor([pos_weight_value]).to(device)

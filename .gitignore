@@ -7,3 +7,9 @@
 *.txt
 *.npy
 ._*
+*.bmp
+*.dat
+*.bin
+*.ini
+*.osc
+*.log

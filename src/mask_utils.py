@@ -42,17 +42,18 @@ def resize_mask_to(mask, target_shape):
     return zoom(mask, zoom_factors, order=0)
 
 
-# All 8 ways a 2D map can be flipped/rotated. MTEX exports are usually the
-# transpose of the IQ/ADP maps, but not always (e.g. 2_910nr5_x200).
+# All 8 ways a (H, W) or (H, W, C) map can be flipped/rotated (channels are left alone).
+# MTEX exports are usually the transpose of the IQ/ADP maps, but not always (e.g. 2_910nr5_x200).
+# Also used to line the orientation maps up with IQ (src/orientation.py).
 ORIENTATIONS = {
     "as-is":            lambda a: a,
-    "transpose":        lambda a: a.T,
+    "transpose":        lambda a: a.swapaxes(0, 1),
     "flip up-down":     lambda a: np.flipud(a),
     "flip left-right":  lambda a: np.fliplr(a),
     "rotate 180":       lambda a: np.rot90(a, 2),
     "rotate 90":        lambda a: np.rot90(a, 1),
     "rotate 270":       lambda a: np.rot90(a, 3),
-    "anti-transpose":   lambda a: np.rot90(a, 2).T,
+    "anti-transpose":   lambda a: np.rot90(a, 2).swapaxes(0, 1),
 }
 
 

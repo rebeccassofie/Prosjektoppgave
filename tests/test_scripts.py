@@ -121,6 +121,39 @@ def test_make_full_mask(raw_dir, monkeypatch):
     assert (out / "1_midt_x100_overview.png").exists()
 
 
+def test_nice_length():
+    assert make_full_mask.nice_length(300) == 50          # about a fifth of the width
+    assert make_full_mask.nice_length(1000) == 200
+    assert make_full_mask.nice_length(3) == 1
+
+
+def test_make_full_mask_with_scalebar(raw_dir, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["make_full_mask", "--map", "1_midt_x100",
+                                      "--mask-root", str(raw_dir / "PGs"),
+                                      "--image-root", str(raw_dir / "SDA"),
+                                      "--mis-dir", str(raw_dir / "mis"),
+                                      "--out-dir", str(raw_dir / "full"), "--step-size", "0.5"])
+    make_full_mask.main()
+    out = raw_dir / "full" / "1_midt_x100"
+    for kind in ("gt", "iq", "adp", "mis", "pag"):
+        # still the size of the map, one image pixel per PNG pixel
+        assert np.array(Image.open(out / f"1_midt_x100_{kind}_full.png")).shape[:2] == (H, W)
+
+
+def test_make_full_mask_cropped(raw_dir, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["make_full_mask", "--map", "1_midt_x100",
+                                      "--mask-root", str(raw_dir / "PGs"),
+                                      "--image-root", str(raw_dir / "SDA"),
+                                      "--mis-dir", str(raw_dir / "mis"),
+                                      "--out-dir", str(raw_dir / "full"),
+                                      "--step-size", "0.5", "--crop-size", str(CROP)])
+    make_full_mask.main()
+    out = raw_dir / "full" / "1_midt_x100"
+    for kind in ("gt", "iq", "adp", "mis", "pag"):
+        # cut to the crop grid: 2 x 3 crops
+        assert np.array(Image.open(out / f"1_midt_x100_{kind}_cropped.png")).shape[:2] == (2 * CROP, 3 * CROP)
+
+
 def test_make_full_mask_unknown_map(raw_dir, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["make_full_mask", "--map", "9_x_x100",
                                       "--mask-root", str(raw_dir / "PGs"),

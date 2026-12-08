@@ -13,3 +13,8 @@
 *.ini
 *.osc
 *.log
+dataprosessering/
+datasets/
+experiments/
+figures/
+previous_code/
